@@ -1,0 +1,28 @@
+{
+  "expo": {
+    "name": "AquaFlow Water",
+    "slug": "aquaflow-water-saas",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "android": {
+      "package": "com.aquaflow.watersaas",
+      "permissions": [
+        "CAMERA",
+        "READ_EXTERNAL_STORAGE"
+      ]
+    },
+    "ios": {
+      "bundleIdentifier": "com.aquaflow.watersaas",
+      "supportsTablet": false
+    },
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow AquaFlow to attach customer or shop photos for delivery drivers."
+        }
+      ]
+    ]
+  }
+}

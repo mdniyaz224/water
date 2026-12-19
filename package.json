@@ -1,0 +1,16 @@
+{
+  "name": "aquaflow-saas",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "apps/api",
+    "apps/mobile"
+  ],
+  "scripts": {
+    "api:dev": "npm --workspace=apps/api run dev",
+    "api:test": "npm --workspace=apps/api run test",
+    "api:typecheck": "npm --workspace=apps/api run typecheck",
+    "mobile:start": "npm --workspace=apps/mobile run start",
+    "mobile:typecheck": "npm --workspace=apps/mobile run typecheck"
+  }
+}

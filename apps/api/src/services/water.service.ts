@@ -1,0 +1,723 @@
+import crypto from "node:crypto";
+import type { RepositoryBundle } from "../repositories/interfaces.js";
+import type {
+  Customer,
+  Delivery,
+  Payment,
+  PaymentMode,
+  PlanTier,
+  SubStatus,
+} from "../types/domain.js";
+import { hashPin } from "../utils/auth.js";
+
+export function todayDateStr(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function addDaysStr(dateStr: string, deltaDays: number): string {
+  const dt = new Date(`${dateStr}T00:00:00.000Z`);
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return dt.toISOString().slice(0, 10);
+}
+
+export class WaterService {
+  constructor(private readonly repos: RepositoryBundle) {}
+
+  /**
+   * Ensures every active customer for this tenant has a delivery stop card for the given date.
+   * When scoped to a driver, returns only stops assigned to that driver (plus unassigned stops)
+   * and computes van stock / collections against that driver's own daily target.
+   */
+  async ensureDailyRoute(
+    tenantId: string,
+    callerId: string,
+    date: string,
+    options: { scopeToDriver?: boolean } = {}
+  ) {
+    const [customers, existingDeliveries, payments, tenant, users] = await Promise.all([
+      this.repos.customers.findByTenant(tenantId),
+      this.repos.deliveries.findByTenantAndDate(tenantId, date),
+      this.repos.payments.findByTenantAndDate(tenantId, date),
+      this.repos.tenants.findById(tenantId),
+      this.repos.users.findByTenant(tenantId),
+    ]);
+
+    if (!tenant) throw new Error("Tenant not found");
+
+    const userMap = new Map(users.map((u) => [u.id, u]));
+    const caller = userMap.get(callerId) ?? null;
+    const scopeToDriver = options.scopeToDriver ?? caller?.role === "driver";
+    const fallbackDriverId =
+      users.find((u) => u.role === "driver" && u.isActive)?.id ?? callerId;
+
+    const byCustomer = new Map<string, Delivery>();
+    for (const d of existingDeliveries) {
+      if (d.customerId && !d.isWalkin) byCustomer.set(d.customerId, d);
+    }
+
+    const now = new Date().toISOString();
+    for (const c of customers) {
+      const existing = byCustomer.get(c.id);
+      if (!existing) {
+        const created = await this.repos.deliveries.create({
+          id: crypto.randomUUID(),
+          tenantId,
+          customerId: c.id,
+          driverId: c.assignedDriverId ?? fallbackDriverId,
+          deliveryDate: date,
+          isWalkin: false,
+          walkinSpot: null,
+          requestedQty: c.defaultQty,
+          deliveredQty: c.defaultQty,
+          emptyReturned: c.defaultQty,
+          jarDeposit: 0,
+          status: "pending",
+          clientTxId: null,
+          swipedAt: null,
+          createdAt: now,
+        });
+        existingDeliveries.push(created);
+      } else if (
+        existing.status === "pending" &&
+        c.assignedDriverId &&
+        existing.driverId !== c.assignedDriverId
+      ) {
+        const reassigned = await this.repos.deliveries.update(tenantId, existing.id, {
+          driverId: c.assignedDriverId,
+        });
+        if (reassigned) existing.driverId = reassigned.driverId;
+      }
+    }
+
+    const customerMap = new Map<string, Customer>(customers.map((c) => [c.id, c]));
+    const paidCustomerIdsToday = new Set(
+      payments.filter((p) => p.customerId).map((p) => p.customerId as string)
+    );
+
+    const visibleDeliveries = scopeToDriver
+      ? existingDeliveries.filter((d) => {
+          if (d.isWalkin) return d.driverId === callerId;
+          const cust = d.customerId ? customerMap.get(d.customerId) : null;
+          if (cust?.assignedDriverId) return cust.assignedDriverId === callerId;
+          return d.status === "pending" || d.driverId === callerId;
+        })
+      : existingDeliveries;
+
+    const cards = visibleDeliveries.map((d) => {
+      const cust = d.customerId ? customerMap.get(d.customerId) ?? null : null;
+      return {
+        delivery: d,
+        customer: cust,
+        driverName: userMap.get(d.driverId)?.name ?? "Driver",
+        paidToday: d.customerId ? paidCustomerIdsToday.has(d.customerId) : d.isWalkin,
+      };
+    });
+
+    const dailyTarget =
+      scopeToDriver && caller?.dailyTarget != null
+        ? caller.dailyTarget
+        : tenant.vanStockDefault;
+
+    const gallonsDelivered = visibleDeliveries
+      .filter((d) => d.status === "delivered" && (!scopeToDriver || d.driverId === callerId))
+      .reduce((sum, d) => sum + d.deliveredQty, 0);
+
+    const routePlannedGallons = visibleDeliveries
+      .filter((d) => !d.isWalkin)
+      .reduce((sum, d) => sum + d.deliveredQty, 0);
+
+    const totalPaidToday = (
+      scopeToDriver ? payments.filter((p) => p.driverId === callerId) : payments
+    ).reduce((sum, p) => sum + p.amount, 0);
+
+    return {
+      tenant,
+      date,
+      driverArea: caller?.area ?? null,
+      dailyTarget,
+      gallonsDelivered,
+      routePlannedGallons,
+      vanStockRemaining: Math.max(0, dailyTarget - gallonsDelivered),
+      totalPaidToday,
+      cards,
+    };
+  }
+
+  async swipeDelivery(params: {
+    tenantId: string;
+    driverId: string;
+    deliveryId: string;
+    status: "delivered" | "skipped";
+    deliveredQty: number;
+    emptyReturned: number;
+    clientTxId?: string;
+  }) {
+    if (params.clientTxId) {
+      const dup = await this.repos.deliveries.findByClientTxId(
+        params.tenantId,
+        params.clientTxId
+      );
+      if (dup) return dup;
+    }
+
+    const existing = await this.repos.deliveries.findById(params.tenantId, params.deliveryId);
+    if (!existing) throw new Error("Delivery stop not found");
+
+    const wasPending = existing.status === "pending";
+    const nextQty = params.status === "delivered" ? Math.max(1, params.deliveredQty) : existing.deliveredQty;
+    const nextEmpty = params.status === "delivered" ? Math.max(0, params.emptyReturned) : 0;
+
+    const updated = await this.repos.deliveries.update(params.tenantId, existing.id, {
+      driverId: params.driverId,
+      status: params.status,
+      deliveredQty: nextQty,
+      emptyReturned: nextEmpty,
+      clientTxId: params.clientTxId ?? existing.clientTxId,
+      swipedAt: new Date().toISOString(),
+    });
+
+    // Update customer's running monthly gallons & jar balance when transitioning from pending -> delivered
+    if (wasPending && params.status === "delivered" && existing.customerId) {
+      const cust = await this.repos.customers.findById(params.tenantId, existing.customerId);
+      if (cust) {
+        const monthlyDelta = cust.billingType === "monthly" ? nextQty : 0;
+        const jarDelta = nextQty - nextEmpty;
+        await this.repos.customers.update(params.tenantId, cust.id, {
+          monthlyGallonsDue: cust.monthlyGallonsDue + monthlyDelta,
+          emptyJarBalance: Math.max(0, cust.emptyJarBalance + jarDelta),
+        });
+      }
+    }
+
+    return updated;
+  }
+
+  async rollbackDelivery(tenantId: string, deliveryId: string) {
+    const existing = await this.repos.deliveries.findById(tenantId, deliveryId);
+    if (!existing) throw new Error("Delivery stop not found");
+
+    // If it was a walk-in sale, delete it on rollback
+    if (existing.isWalkin) {
+      await this.repos.deliveries.deleteById(tenantId, existing.id);
+      return { rolledBack: true, deletedWalkin: true, deliveryId };
+    }
+
+    if (existing.status === "delivered" && existing.customerId) {
+      const cust = await this.repos.customers.findById(tenantId, existing.customerId);
+      if (cust) {
+        const monthlyDelta = cust.billingType === "monthly" ? existing.deliveredQty : 0;
+        const jarDelta = existing.deliveredQty - existing.emptyReturned;
+        await this.repos.customers.update(tenantId, cust.id, {
+          monthlyGallonsDue: Math.max(0, cust.monthlyGallonsDue - monthlyDelta),
+          emptyJarBalance: Math.max(0, cust.emptyJarBalance - jarDelta),
+        });
+      }
+    }
+
+    const updated = await this.repos.deliveries.update(tenantId, existing.id, {
+      status: "pending",
+      swipedAt: null,
+      clientTxId: null,
+    });
+
+    return { rolledBack: true, deletedWalkin: false, delivery: updated };
+  }
+
+  async createWalkInSale(params: {
+    tenantId: string;
+    driverId: string;
+    date: string;
+    qty: number;
+    hasJarDeposit: boolean;
+    paymentMode: "walkin_cash" | "walkin_qr";
+    spot?: string;
+    clientTxId?: string;
+  }) {
+    if (params.clientTxId) {
+      const dup = await this.repos.deliveries.findByClientTxId(params.tenantId, params.clientTxId);
+      if (dup) return { delivery: dup, payment: null };
+    }
+
+    const tenant = await this.repos.tenants.findById(params.tenantId);
+    if (!tenant) throw new Error("Tenant not found");
+
+    const deposit = params.hasJarDeposit ? tenant.jarDepositAmount : 0;
+    const totalAmount = params.qty * tenant.pricePerGallon + deposit;
+    const now = new Date().toISOString();
+
+    const delivery = await this.repos.deliveries.create({
+      id: crypto.randomUUID(),
+      tenantId: params.tenantId,
+      customerId: null,
+      driverId: params.driverId,
+      deliveryDate: params.date,
+      isWalkin: true,
+      walkinSpot: params.spot?.trim() || "Street Walk-In (No Sub)",
+      requestedQty: params.qty,
+      deliveredQty: params.qty,
+      emptyReturned: params.hasJarDeposit ? 0 : params.qty,
+      jarDeposit: deposit,
+      status: "delivered",
+      clientTxId: params.clientTxId ?? null,
+      swipedAt: now,
+      createdAt: now,
+    });
+
+    const payment = await this.repos.payments.create({
+      id: crypto.randomUUID(),
+      tenantId: params.tenantId,
+      customerId: null,
+      deliveryId: delivery.id,
+      driverId: params.driverId,
+      mode: params.paymentMode,
+      amount: totalAmount,
+      clientTxId: params.clientTxId ? `${params.clientTxId}-pay` : null,
+      paidAt: now,
+    });
+
+    return { delivery, payment };
+  }
+
+  async recordPayment(params: {
+    tenantId: string;
+    driverId: string;
+    customerId: string;
+    deliveryId?: string;
+    mode: PaymentMode;
+    amount: number;
+    clientTxId?: string;
+  }) {
+    if (params.clientTxId) {
+      const dup = await this.repos.payments.findByClientTxId(params.tenantId, params.clientTxId);
+      if (dup) return dup;
+    }
+
+    const payment = await this.repos.payments.create({
+      id: crypto.randomUUID(),
+      tenantId: params.tenantId,
+      customerId: params.customerId,
+      deliveryId: params.deliveryId ?? null,
+      driverId: params.driverId,
+      mode: params.mode,
+      amount: params.amount,
+      clientTxId: params.clientTxId ?? null,
+      paidAt: new Date().toISOString(),
+    });
+
+    if (params.mode === "monthly_qr") {
+      await this.repos.customers.update(params.tenantId, params.customerId, {
+        monthlyGallonsDue: 0,
+      });
+    }
+
+    return payment;
+  }
+
+  async getOwnerDashboard(tenantId: string, ownerId: string, date: string) {
+    const route = await this.ensureDailyRoute(tenantId, ownerId, date, { scopeToDriver: false });
+    const [payments, users, customers] = await Promise.all([
+      this.repos.payments.findByTenantAndDate(tenantId, date),
+      this.repos.users.findByTenant(tenantId),
+      this.repos.customers.findByTenant(tenantId),
+    ]);
+
+    const delivered = route.cards.filter((c) => c.delivery.status === "delivered");
+    const pending = route.cards.filter((c) => c.delivery.status === "pending");
+    const skipped = route.cards.filter((c) => c.delivery.status === "skipped");
+
+    const gallonsDelivered = delivered.reduce((s, c) => s + c.delivery.deliveredQty, 0);
+    const emptyJarsBack = delivered.reduce((s, c) => s + c.delivery.emptyReturned, 0);
+    const plannedGallons = pending.reduce((s, c) => s + c.delivery.deliveredQty, 0);
+
+    const qrCollected = payments
+      .filter((p) => p.mode.endsWith("_qr"))
+      .reduce((s, p) => s + p.amount, 0);
+    const totalCollected = payments.reduce((s, p) => s + p.amount, 0);
+
+    // Build complete per-driver breakdown ("who sold what")
+    const activeParticipantIds = new Set<string>(
+      users.filter((u) => u.role === "driver").map((u) => u.id)
+    );
+    for (const c of route.cards) {
+      if (c.delivery.status !== "pending") activeParticipantIds.add(c.delivery.driverId);
+    }
+    for (const p of payments) {
+      activeParticipantIds.add(p.driverId);
+    }
+
+    const paymentByDelivery = new Map<string, Payment>();
+    for (const p of payments) {
+      if (p.deliveryId) paymentByDelivery.set(p.deliveryId, p);
+    }
+
+    const userMap = new Map(users.map((u) => [u.id, u]));
+    const driverStats = Array.from(activeParticipantIds)
+      .map((driverId) => {
+        const u = userMap.get(driverId);
+        if (!u) return null;
+        const driverCards = route.cards.filter((c) => c.delivery.driverId === driverId);
+        const driverDelivered = driverCards.filter((c) => c.delivery.status === "delivered");
+        const driverPending = driverCards.filter((c) => c.delivery.status === "pending");
+        const driverSkipped = driverCards.filter((c) => c.delivery.status === "skipped");
+        const driverPayments = payments.filter((p) => p.driverId === driverId);
+
+        const routePlannedGallons = driverCards
+          .filter((c) => !c.delivery.isWalkin)
+          .reduce((s, c) => s + c.delivery.deliveredQty, 0);
+        const routeGallons = driverDelivered
+          .filter((c) => !c.delivery.isWalkin)
+          .reduce((s, c) => s + c.delivery.deliveredQty, 0);
+        const walkInGallons = driverDelivered
+          .filter((c) => c.delivery.isWalkin)
+          .reduce((s, c) => s + c.delivery.deliveredQty, 0);
+        const totalGallons = routeGallons + walkInGallons;
+        const driverEmpty = driverDelivered.reduce((s, c) => s + c.delivery.emptyReturned, 0);
+        const routeStopsTotal = driverCards.filter((c) => !c.delivery.isWalkin).length;
+        const routeStopsDone = driverDelivered.filter((c) => !c.delivery.isWalkin).length;
+
+        const driverQr = driverPayments
+          .filter((p) => p.mode.endsWith("_qr"))
+          .reduce((s, p) => s + p.amount, 0);
+        const driverCash = driverPayments
+          .filter((p) => !p.mode.endsWith("_qr"))
+          .reduce((s, p) => s + p.amount, 0);
+        const driverTotalPay = driverQr + driverCash;
+        const dailyTarget = u.dailyTarget ?? route.tenant.vanStockDefault;
+        const targetPct = dailyTarget > 0 ? Math.round((totalGallons / dailyTarget) * 100) : 0;
+
+        const salesItems = driverDelivered.map((c) => {
+          const pay = paymentByDelivery.get(c.delivery.id);
+          return {
+            deliveryId: c.delivery.id,
+            customerName: c.delivery.isWalkin
+              ? `Walk-In · ${c.delivery.walkinSpot || "Street"}`
+              : c.customer?.name ?? "Customer",
+            isWalkin: c.delivery.isWalkin,
+            qty: c.delivery.deliveredQty,
+            emptyReturned: c.delivery.emptyReturned,
+            amount: pay?.amount ?? 0,
+            paymentMode: pay?.mode ?? null,
+          };
+        });
+
+        return {
+          driverId: u.id,
+          driverName: u.name,
+          phone: u.phone,
+          area: u.area,
+          role: u.role,
+          isActive: u.isActive,
+          dailyTarget,
+          targetPct,
+          assignedCustomersCount: customers.filter((c) => c.assignedDriverId === u.id).length,
+          routeStopsTotal,
+          routeStopsDone,
+          pendingStops: driverPending.length,
+          deliveredStops: driverDelivered.length,
+          skippedStops: driverSkipped.length,
+          routePlannedGallons,
+          routeGallons,
+          walkInGallons,
+          totalGallons,
+          emptyJarsBack: driverEmpty,
+          cashCollected: driverCash,
+          qrCollected: driverQr,
+          totalCollected: driverTotalPay,
+          salesItems,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .sort((a, b) => (a.role === "driver" ? 0 : 1) - (b.role === "driver" ? 0 : 1));
+
+    const unassignedCustomersCount = customers.filter((c) => !c.assignedDriverId).length;
+
+    return {
+      tenant: route.tenant,
+      date,
+      kpis: {
+        gallonsDelivered,
+        emptyJarsBack,
+        pendingStops: pending.length,
+        plannedGallons,
+        skippedStops: skipped.length,
+        totalCollected,
+        qrCollected,
+      },
+      driverStats,
+      unassignedCustomersCount,
+      cards: route.cards,
+      recentPayments: payments,
+    };
+  }
+
+  async getOwnerReport(tenantId: string, period: "daily" | "weekly" | "monthly", date: string) {
+    const daysBack = period === "daily" ? 0 : period === "weekly" ? 6 : 29;
+    const startDate = addDaysStr(date, -daysBack);
+    const [deliveries, payments, customers, tenant, users] = await Promise.all([
+      this.repos.deliveries.findByTenantBetweenDates(tenantId, startDate, date),
+      this.repos.payments.findByTenantBetweenDates(
+        tenantId,
+        `${startDate}T00:00:00.000Z`,
+        `${date}T23:59:59.999Z`
+      ),
+      this.repos.customers.findByTenant(tenantId),
+      this.repos.tenants.findById(tenantId),
+      this.repos.users.findByTenant(tenantId),
+    ]);
+
+    const delivered = deliveries.filter((d) => d.status === "delivered");
+    const routeGallons = delivered.filter((d) => !d.isWalkin).reduce((s, d) => s + d.deliveredQty, 0);
+    const walkInGallons = delivered.filter((d) => d.isWalkin).reduce((s, d) => s + d.deliveredQty, 0);
+    const emptyReturned = delivered.reduce((s, d) => s + d.emptyReturned, 0);
+    const totalCollected = payments.reduce((s, p) => s + p.amount, 0);
+    const qrCollected = payments.filter((p) => p.mode.endsWith("_qr")).reduce((s, p) => s + p.amount, 0);
+    const monthlyBillsDue = customers
+      .filter((c) => c.billingType === "monthly")
+      .reduce((s, c) => s + c.monthlyGallonsDue * (tenant?.pricePerGallon ?? 40), 0);
+
+    // Daily bucket series for chart rendering
+    const buckets: Array<{ date: string; routeGallons: number; walkInGallons: number; collected: number }> = [];
+    for (let offset = daysBack; offset >= 0; offset--) {
+      const dStr = addDaysStr(date, -offset);
+      const dayDel = delivered.filter((d) => d.deliveryDate === dStr);
+      const dayPay = payments.filter((p) => p.paidAt.slice(0, 10) === dStr);
+      buckets.push({
+        date: dStr,
+        routeGallons: dayDel.filter((d) => !d.isWalkin).reduce((s, d) => s + d.deliveredQty, 0),
+        walkInGallons: dayDel.filter((d) => d.isWalkin).reduce((s, d) => s + d.deliveredQty, 0),
+        collected: dayPay.reduce((s, p) => s + p.amount, 0),
+      });
+    }
+
+    const driverIds = new Set<string>(users.filter((u) => u.role === "driver").map((u) => u.id));
+    for (const d of delivered) driverIds.add(d.driverId);
+    for (const p of payments) driverIds.add(p.driverId);
+    const userMap = new Map(users.map((u) => [u.id, u]));
+
+    const driverBreakdown = Array.from(driverIds)
+      .map((driverId) => {
+        const u = userMap.get(driverId);
+        if (!u) return null;
+        const del = delivered.filter((d) => d.driverId === driverId);
+        const pay = payments.filter((p) => p.driverId === driverId);
+        const rGal = del.filter((d) => !d.isWalkin).reduce((s, d) => s + d.deliveredQty, 0);
+        const wGal = del.filter((d) => d.isWalkin).reduce((s, d) => s + d.deliveredQty, 0);
+        const emp = del.reduce((s, d) => s + d.emptyReturned, 0);
+        const col = pay.reduce((s, p) => s + p.amount, 0);
+        return {
+          driverId: u.id,
+          driverName: u.name,
+          dailyTarget: u.dailyTarget ?? tenant?.vanStockDefault ?? 40,
+          routeGallons: rGal,
+          walkInGallons: wGal,
+          totalGallons: rGal + wGal,
+          emptyReturned: emp,
+          totalCollected: col,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    return {
+      period,
+      startDate,
+      endDate: date,
+      summary: {
+        routeGallons,
+        walkInGallons,
+        totalGallons: routeGallons + walkInGallons,
+        emptyReturned,
+        totalCollected,
+        qrCollected,
+        monthlyBillsDue,
+      },
+      driverBreakdown,
+      buckets,
+    };
+  }
+
+  async getSaasOverview() {
+    const tenants = await this.repos.tenants.findAll();
+    const today = todayDateStr();
+
+    let totalGallonsToday = 0;
+    let totalDriverSeats = 0;
+
+    const tenantSummaries = await Promise.all(
+      tenants.map(async (t) => {
+        const [users, deliveries, customers] = await Promise.all([
+          this.repos.users.findByTenant(t.id),
+          this.repos.deliveries.findByTenantAndDate(t.id, today),
+          this.repos.customers.findByTenant(t.id),
+        ]);
+        const drivers = users.filter((u) => u.role === "driver" && u.isActive).length;
+        const gallonsToday = deliveries
+          .filter((d) => d.status === "delivered")
+          .reduce((s, d) => s + d.deliveredQty, 0);
+
+        if (t.subStatus !== "suspended") totalDriverSeats += drivers;
+        totalGallonsToday += gallonsToday;
+
+        return {
+          ...t,
+          driversCount: drivers,
+          customersCount: customers.length,
+          gallonsToday,
+        };
+      })
+    );
+
+    const activeCount = tenants.filter((t) => t.subStatus === "active").length;
+    const trialCount = tenants.filter((t) => t.subStatus === "trial").length;
+    const mrr = activeCount * 200; // ₹200/month SaaS model
+
+    return {
+      kpis: {
+        mrr,
+        activeTenants: activeCount,
+        trialTenants: trialCount,
+        totalTenants: tenants.length,
+        totalGallonsToday,
+        totalDriverSeats,
+      },
+      tenants: tenantSummaries,
+    };
+  }
+
+  async onboardTenant(params: {
+    name: string;
+    city: string;
+    upiId: string;
+    pricePerGallon: number;
+    plan: PlanTier;
+    ownerName: string;
+    ownerPhone: string;
+    ownerPin: string;
+  }) {
+    const now = new Date().toISOString();
+    const nextMonth = new Date(Date.now() + 30 * 86400_000).toISOString();
+    const prefix = params.name.replace(/[^a-zA-Z]/g, "").toUpperCase().slice(0, 6) || "WATER";
+    const code = `${prefix}${Math.floor(10 + Math.random() * 89)}`;
+    const tenantId = crypto.randomUUID();
+
+    const tenant = await this.repos.tenants.create({
+      id: tenantId,
+      code,
+      name: params.name,
+      city: params.city,
+      upiId: params.upiId,
+      pricePerGallon: params.pricePerGallon,
+      jarDepositAmount: 100,
+      vanStockDefault: 40,
+      brandColor: "#0284c7",
+      plan: params.plan,
+      subStatus: "active",
+      subExpiresAt: nextMonth,
+      createdAt: now,
+    });
+
+    const owner = await this.repos.users.create({
+      id: crypto.randomUUID(),
+      tenantId,
+      name: params.ownerName,
+      phone: params.ownerPhone,
+      pinHash: await hashPin(params.ownerPin),
+      role: "owner",
+      area: null,
+      dailyTarget: null,
+      isActive: true,
+      createdAt: now,
+    });
+
+    await this.repos.subscriptions.create({
+      id: crypto.randomUUID(),
+      tenantId,
+      plan: params.plan,
+      amount: 200,
+      status: "paid",
+      periodStart: now,
+      periodEnd: nextMonth,
+      referenceNote: `ONBOARD-${code}`,
+      createdAt: now,
+    });
+
+    return { tenant, ownerId: owner.id };
+  }
+
+  async updateTenantSubscription(tenantId: string, patch: { subStatus?: SubStatus; plan?: PlanTier }) {
+    return this.repos.tenants.update(tenantId, patch);
+  }
+
+  async renewTenantSubscription(params: {
+    tenantId: string;
+    days: number;
+    amount: number;
+    plan?: PlanTier;
+    referenceNote?: string;
+  }) {
+    const tenant = await this.repos.tenants.findById(params.tenantId);
+    if (!tenant) return null;
+
+    const baseMs = Math.max(Date.now(), new Date(tenant.subExpiresAt).getTime() || Date.now());
+    const nextExpiry = new Date(baseMs + params.days * 86400_000).toISOString();
+    const nextPlan = params.plan ?? tenant.plan;
+
+    const updated = await this.repos.tenants.update(tenant.id, {
+      subStatus: "active",
+      plan: nextPlan,
+      subExpiresAt: nextExpiry,
+    });
+
+    const record = await this.repos.subscriptions.create({
+      id: crypto.randomUUID(),
+      tenantId: tenant.id,
+      plan: nextPlan,
+      amount: params.amount,
+      status: "paid",
+      periodStart: new Date().toISOString(),
+      periodEnd: nextExpiry,
+      referenceNote: params.referenceNote || `RENEW-${tenant.code}`,
+      createdAt: new Date().toISOString(),
+    });
+
+    return { tenant: updated, subscription: record };
+  }
+
+  async getOwnerDrivers(tenantId: string) {
+    const [users, tenant] = await Promise.all([
+      this.repos.users.findByTenant(tenantId),
+      this.repos.tenants.findById(tenantId),
+    ]);
+    const defaultTarget = tenant?.vanStockDefault ?? 40;
+    return users
+      .filter((u) => u.role === "driver")
+      .map((u) => ({
+        id: u.id,
+        name: u.name,
+        phone: u.phone,
+        area: u.area,
+        dailyTarget: u.dailyTarget ?? defaultTarget,
+        isActive: u.isActive,
+        createdAt: u.createdAt,
+      }));
+  }
+
+  async updateOwnerDriver(
+    tenantId: string,
+    driverId: string,
+    patch: { isActive?: boolean; area?: string | null; dailyTarget?: number | null }
+  ) {
+    const user = await this.repos.users.findById(driverId);
+    if (!user || user.tenantId !== tenantId || user.role !== "driver") return null;
+    const updated = await this.repos.users.update(driverId, patch);
+    if (!updated) return null;
+    const tenant = await this.repos.tenants.findById(tenantId);
+    return {
+      id: updated.id,
+      name: updated.name,
+      phone: updated.phone,
+      area: updated.area,
+      dailyTarget: updated.dailyTarget ?? tenant?.vanStockDefault ?? 40,
+      isActive: updated.isActive,
+    };
+  }
+}
