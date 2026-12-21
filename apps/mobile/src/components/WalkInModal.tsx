@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Modal, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import QRCode from "react-native-qrcode-svg";
 import { COLORS } from "../theme/colors";
 import type { Tenant } from "../types/app";
@@ -137,15 +137,21 @@ export function WalkInModal({ visible, tenant, onClose, onComplete }: Props) {
                 <Pressable
                   disabled={busy}
                   onPress={() => submitSale("walkin_cash")}
-                  style={[styles.payBtn, { backgroundColor: COLORS.emerald }]}
+                  style={[styles.payBtn, { backgroundColor: COLORS.emerald }, busy && { opacity: 0.65 }]}
                 >
-                  <Text style={styles.payBtnTitle}>💵 CASH PAID</Text>
-                  <Text style={styles.payBtnAmt}>₹{total}</Text>
+                  {busy ? (
+                    <ActivityIndicator size="small" color={COLORS.white} />
+                  ) : (
+                    <>
+                      <Text style={styles.payBtnTitle}>💵 CASH PAID</Text>
+                      <Text style={styles.payBtnAmt}>₹{total}</Text>
+                    </>
+                  )}
                 </Pressable>
                 <Pressable
                   disabled={busy}
                   onPress={() => setShowQr(true)}
-                  style={[styles.payBtn, { backgroundColor: COLORS.royalBlue }]}
+                  style={[styles.payBtn, { backgroundColor: COLORS.royalBlue }, busy && { opacity: 0.65 }]}
                 >
                   <Text style={styles.payBtnTitle}>📲 PAY BY QR</Text>
                   <Text style={styles.payBtnAmt}>₹{total}</Text>
@@ -164,9 +170,13 @@ export function WalkInModal({ visible, tenant, onClose, onComplete }: Props) {
                 <Pressable
                   disabled={busy}
                   onPress={() => submitSale("walkin_qr")}
-                  style={[styles.payBtn, { backgroundColor: COLORS.emerald, flex: 2 }]}
+                  style={[styles.payBtn, { backgroundColor: COLORS.emerald, flex: 2 }, busy && { opacity: 0.65 }]}
                 >
-                  <Text style={styles.payBtnTitle}>✓ Payment Received</Text>
+                  {busy ? (
+                    <ActivityIndicator size="small" color={COLORS.white} />
+                  ) : (
+                    <Text style={styles.payBtnTitle}>✓ Payment Received</Text>
+                  )}
                 </Pressable>
                 <Pressable
                   onPress={() => setShowQr(false)}

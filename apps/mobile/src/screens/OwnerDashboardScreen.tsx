@@ -51,6 +51,14 @@ export function OwnerDashboardScreen({ token }: Props) {
   const [dPin, setDPin] = useState("2222");
   const [dArea, setDArea] = useState("");
   const [creatingDriver, setCreatingDriver] = useState(false);
+  const [editingDriverId, setEditingDriverId] = useState<string | null>(null);
+  const [editDName, setEditDName] = useState("");
+  const [editDPhone, setEditDPhone] = useState("");
+  const [editDArea, setEditDArea] = useState("");
+  const [editDPin, setEditDPin] = useState("");
+  const [savingDriverEdit, setSavingDriverEdit] = useState(false);
+  const [savingCustomer, setSavingCustomer] = useState(false);
+  const [busyActionId, setBusyActionId] = useState<string | null>(null);
   const [selectedDriverId, setSelectedDriverId] = useState<string | null>(null);
   const [expandedDriverSales, setExpandedDriverSales] = useState<Record<string, boolean>>({});
   const [assigningCustomerId, setAssigningCustomerId] = useState<string | null>(null);
@@ -129,6 +137,49 @@ export function OwnerDashboardScreen({ token }: Props) {
     }
   }
 
+  function startEditDriver(dr: { id: string; name: string; phone: string; area?: string | null }) {
+    if (editingDriverId === dr.id) {
+      setEditingDriverId(null);
+      return;
+    }
+    setEditingDriverId(dr.id);
+    setEditDName(dr.name);
+    setEditDPhone(dr.phone);
+    setEditDArea(dr.area ?? "");
+    setEditDPin("");
+  }
+
+  async function handleSaveDriverEdit(driverId: string) {
+    const name = editDName.trim();
+    const phone = editDPhone.trim();
+    const pin = editDPin.trim();
+    if (!name || phone.length < 6) {
+      Alert.alert("Invalid Details", "Enter driver name and valid phone (6+ digits).");
+      return;
+    }
+    if (pin && (pin.length < 4 || pin.length > 8)) {
+      Alert.alert("Invalid PIN", "New PIN must be 4 to 8 digits.");
+      return;
+    }
+    setSavingDriverEdit(true);
+    try {
+      await api.updateDriver(token, driverId, {
+        name,
+        phone,
+        area: editDArea.trim() || null,
+        ...(pin ? { pin } : {}),
+      });
+      setEditingDriverId(null);
+      setEditDPin("");
+      await loadData();
+      Alert.alert("Driver Updated", `${name}'s details have been saved.`);
+    } catch (err) {
+      Alert.alert("Update Error", err instanceof Error ? err.message : "Failed to update driver");
+    } finally {
+      setSavingDriverEdit(false);
+    }
+  }
+
   async function handleSaveSettings() {
     setSavingSettings(true);
     try {
@@ -176,24 +227,32 @@ export function OwnerDashboardScreen({ token }: Props) {
       Alert.alert("Missing fields", "Enter customer name and address.");
       return;
     }
-    await api.createCustomer(token, {
-      name: cName.trim(),
-      phone: cPhone.trim() || "9820000000",
-      address: cAddress.trim(),
-      landmark: cLandmark.trim() || "Main Entrance",
-      photoUrl: cPhoto,
-      billingType: cBilling,
-      defaultQty: Math.max(1, parseInt(cQty || "1", 10)),
-      assignedDriverId: cDriverId,
-    });
-    setCName("");
-    setCPhone("");
-    setCAddress("");
-    setCLandmark("");
-    setCPhoto("avatar:sky");
-    setCDriverId(null);
-    setShowAddCustomer(false);
-    await loadData();
+    setSavingCustomer(true);
+    try {
+      await api.createCustomer(token, {
+        name: cName.trim(),
+        phone: cPhone.trim() || "9820000000",
+        address: cAddress.trim(),
+        landmark: cLandmark.trim() || "Main Entrance",
+        photoUrl: cPhoto,
+        billingType: cBilling,
+        defaultQty: Math.max(1, parseInt(cQty || "1", 10)),
+        assignedDriverId: cDriverId,
+      });
+      setCName("");
+      setCPhone("");
+      setCAddress("");
+      setCLandmark("");
+      setCPhoto("avatar:sky");
+      setCDriverId(null);
+      setShowAddCustomer(false);
+      await loadData();
+      Alert.alert("Customer Added", "New customer stop added to route.");
+    } catch (err) {
+      Alert.alert("Customer Error", err instanceof Error ? err.message : "Failed to save customer");
+    } finally {
+      setSavingCustomer(false);
+    }
   }
 
   async function handleShareCsv() {
@@ -442,11 +501,16 @@ export function OwnerDashboardScreen({ token }: Props) {
                 <Pressable
                   disabled={creatingDriver}
                   onPress={handleSaveDriver}
-                  style={[styles.saveBtn, creatingDriver && { opacity: 0.6 }]}
+                  style={[styles.saveBtn, creatingDriver && { opacity: 0.7 }]}
                 >
-                  <Text style={styles.saveBtnText}>
-                    {creatingDriver ? "Creating..." : "+ Create Delivery Boy"}
-                  </Text>
+                  {creatingDriver ? (
+                    <View style={styles.btnLoaderRow}>
+                      <ActivityIndicator size="small" color={COLORS.white} />
+                      <Text style={styles.saveBtnText}>Creating...</Text>
+                    </View>
+                  ) : (
+                    <Text style={styles.saveBtnText}>+ Create Delivery Boy</Text>
+                  )}
                 </Pressable>
               </View>
             )}
@@ -471,9 +535,17 @@ export function OwnerDashboardScreen({ token }: Props) {
                     </View>
                     {driverAccount && (
                       <Pressable
+                        disabled={busyActionId === `drv-${driverAccount.id}`}
                         onPress={async () => {
-                          await api.toggleDriverActive(token, driverAccount.id, !driverAccount.isActive);
-                          await loadData();
+                          setBusyActionId(`drv-${driverAccount.id}`);
+                          try {
+                            await api.toggleDriverActive(token, driverAccount.id, !driverAccount.isActive);
+                            await loadData();
+                          } catch (err) {
+                            Alert.alert("Update Error", err instanceof Error ? err.message : "Failed");
+                          } finally {
+                            setBusyActionId(null);
+                          }
                         }}
                         style={[
                           styles.statusChip,
@@ -482,16 +554,24 @@ export function OwnerDashboardScreen({ token }: Props) {
                               ? COLORS.emeraldSoft
                               : COLORS.crimsonSoft,
                           },
+                          busyActionId === `drv-${driverAccount.id}` && { opacity: 0.6 },
                         ]}
                       >
-                        <Text
-                          style={[
-                            styles.statusChipText,
-                            { color: driverAccount.isActive ? COLORS.emerald : COLORS.crimson },
-                          ]}
-                        >
-                          {driverAccount.isActive ? "ACTIVE" : "OFF"}
-                        </Text>
+                        {busyActionId === `drv-${driverAccount.id}` ? (
+                          <ActivityIndicator
+                            size="small"
+                            color={driverAccount.isActive ? COLORS.emerald : COLORS.crimson}
+                          />
+                        ) : (
+                          <Text
+                            style={[
+                              styles.statusChipText,
+                              { color: driverAccount.isActive ? COLORS.emerald : COLORS.crimson },
+                            ]}
+                          >
+                            {driverAccount.isActive ? "ACTIVE" : "OFF"}
+                          </Text>
+                        )}
                       </Pressable>
                     )}
                     <View style={styles.driverTotalBadge}>
@@ -539,20 +619,90 @@ export function OwnerDashboardScreen({ token }: Props) {
                     >
                       <Text style={styles.outlineMiniText}>
                         {isExpanded
-                          ? `▲ Hide Sold Items (${ds.salesItems.length})`
-                          : `▼ Who Sold What (${ds.salesItems.length})`}
+                          ? `▲ Hide Sold (${ds.salesItems.length})`
+                          : `▼ Who Sold (${ds.salesItems.length})`}
                       </Text>
                     </Pressable>
-                    <Pressable
-                      onPress={() => {
-                        setSelectedDriverId(ds.driverId);
-                        setSection("stops");
-                      }}
-                      style={styles.softMiniBtn}
-                    >
-                      <Text style={styles.softMiniText}>View Stops →</Text>
-                    </Pressable>
+                    <View style={{ flexDirection: "row", gap: 6 }}>
+                      {driverAccount && (
+                        <Pressable
+                          onPress={() => startEditDriver(driverAccount)}
+                          style={styles.outlineMiniBtn}
+                        >
+                          <Text style={styles.outlineMiniText}>
+                            {editingDriverId === driverAccount.id ? "Cancel" : "✏️ Edit"}
+                          </Text>
+                        </Pressable>
+                      )}
+                      <Pressable
+                        onPress={() => {
+                          setSelectedDriverId(ds.driverId);
+                          setSection("stops");
+                        }}
+                        style={styles.softMiniBtn}
+                      >
+                        <Text style={styles.softMiniText}>Stops →</Text>
+                      </Pressable>
+                    </View>
                   </View>
+
+                  {driverAccount && editingDriverId === driverAccount.id && (
+                    <View style={styles.inlineEditBox}>
+                      <Text style={styles.formTitle}>Edit Driver Details</Text>
+                      <View style={styles.rowGap}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.fieldLabel}>Full Name</Text>
+                          <TextInput value={editDName} onChangeText={setEditDName} style={styles.input} />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.fieldLabel}>Area / Route</Text>
+                          <TextInput
+                            value={editDArea}
+                            onChangeText={setEditDArea}
+                            placeholder="All Areas"
+                            style={styles.input}
+                          />
+                        </View>
+                      </View>
+                      <View style={styles.rowGap}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.fieldLabel}>Phone Number</Text>
+                          <TextInput
+                            value={editDPhone}
+                            onChangeText={setEditDPhone}
+                            keyboardType="phone-pad"
+                            style={styles.input}
+                          />
+                        </View>
+                        <View style={{ width: 110 }}>
+                          <Text style={styles.fieldLabel}>New PIN (opt.)</Text>
+                          <TextInput
+                            value={editDPin}
+                            onChangeText={setEditDPin}
+                            placeholder="••••"
+                            keyboardType="number-pad"
+                            secureTextEntry
+                            maxLength={8}
+                            style={[styles.input, { textAlign: "center" }]}
+                          />
+                        </View>
+                      </View>
+                      <Pressable
+                        disabled={savingDriverEdit}
+                        onPress={() => handleSaveDriverEdit(driverAccount.id)}
+                        style={[styles.saveBtn, savingDriverEdit && { opacity: 0.7 }]}
+                      >
+                        {savingDriverEdit ? (
+                          <View style={styles.btnLoaderRow}>
+                            <ActivityIndicator size="small" color={COLORS.white} />
+                            <Text style={styles.saveBtnText}>Saving...</Text>
+                          </View>
+                        ) : (
+                          <Text style={styles.saveBtnText}>✓ Save Driver</Text>
+                        )}
+                      </Pressable>
+                    </View>
+                  )}
 
                   {isExpanded && (
                     <View style={styles.salesList}>
@@ -673,8 +823,19 @@ export function OwnerDashboardScreen({ token }: Props) {
                     </ScrollView>
                   </View>
                 )}
-                <Pressable onPress={handleSaveCustomer} style={styles.saveBtn}>
-                  <Text style={styles.saveBtnText}>✓ Save Customer</Text>
+                <Pressable
+                  disabled={savingCustomer}
+                  onPress={handleSaveCustomer}
+                  style={[styles.saveBtn, savingCustomer && { opacity: 0.7 }]}
+                >
+                  {savingCustomer ? (
+                    <View style={styles.btnLoaderRow}>
+                      <ActivityIndicator size="small" color={COLORS.white} />
+                      <Text style={styles.saveBtnText}>Saving Customer...</Text>
+                    </View>
+                  ) : (
+                    <Text style={styles.saveBtnText}>✓ Save Customer</Text>
+                  )}
                 </Pressable>
               </View>
             )}
@@ -788,13 +949,25 @@ export function OwnerDashboardScreen({ token }: Props) {
                         )}
                         {!isWalkin && item.delivery.status !== "pending" && (
                           <Pressable
+                            disabled={busyActionId === `requeue-${item.delivery.id}`}
                             onPress={async () => {
-                              await api.rollbackDelivery(token, item.delivery.id);
-                              await loadData();
+                              setBusyActionId(`requeue-${item.delivery.id}`);
+                              try {
+                                await api.rollbackDelivery(token, item.delivery.id);
+                                await loadData();
+                              } catch (err) {
+                                Alert.alert("Error", err instanceof Error ? err.message : "Failed");
+                              } finally {
+                                setBusyActionId(null);
+                              }
                             }}
-                            style={styles.requeueBtn}
+                            style={[styles.requeueBtn, busyActionId === `requeue-${item.delivery.id}` && { opacity: 0.65 }]}
                           >
-                            <Text style={styles.requeueText}>↺ Re-queue</Text>
+                            {busyActionId === `requeue-${item.delivery.id}` ? (
+                              <ActivityIndicator size="small" color={COLORS.white} />
+                            ) : (
+                              <Text style={styles.requeueText}>↺ Re-queue</Text>
+                            )}
                           </Pressable>
                         )}
                       </View>
@@ -807,12 +980,24 @@ export function OwnerDashboardScreen({ token }: Props) {
                         contentContainerStyle={{ gap: 6, paddingTop: 4 }}
                       >
                         <Pressable
+                          disabled={busyActionId === `assign-${cust.id}`}
                           onPress={async () => {
-                            await api.updateCustomer(token, cust.id, { assignedDriverId: null });
-                            setAssigningCustomerId(null);
-                            await loadData();
+                            setBusyActionId(`assign-${cust.id}`);
+                            try {
+                              await api.updateCustomer(token, cust.id, { assignedDriverId: null });
+                              setAssigningCustomerId(null);
+                              await loadData();
+                            } catch (err) {
+                              Alert.alert("Assign Error", err instanceof Error ? err.message : "Failed");
+                            } finally {
+                              setBusyActionId(null);
+                            }
                           }}
-                          style={[styles.assignChip, !cust.assignedDriverId && styles.assignChipActive]}
+                          style={[
+                            styles.assignChip,
+                            !cust.assignedDriverId && styles.assignChipActive,
+                            busyActionId === `assign-${cust.id}` && { opacity: 0.6 },
+                          ]}
                         >
                           <Text style={[styles.assignChipText, !cust.assignedDriverId && { color: COLORS.white }]}>
                             Shared (Any)
@@ -821,14 +1006,23 @@ export function OwnerDashboardScreen({ token }: Props) {
                         {drivers.map((dr) => (
                           <Pressable
                             key={dr.id}
+                            disabled={busyActionId === `assign-${cust.id}`}
                             onPress={async () => {
-                              await api.updateCustomer(token, cust.id, { assignedDriverId: dr.id });
-                              setAssigningCustomerId(null);
-                              await loadData();
+                              setBusyActionId(`assign-${cust.id}`);
+                              try {
+                                await api.updateCustomer(token, cust.id, { assignedDriverId: dr.id });
+                                setAssigningCustomerId(null);
+                                await loadData();
+                              } catch (err) {
+                                Alert.alert("Assign Error", err instanceof Error ? err.message : "Failed");
+                              } finally {
+                                setBusyActionId(null);
+                              }
                             }}
                             style={[
                               styles.assignChip,
                               cust.assignedDriverId === dr.id && styles.assignChipActive,
+                              busyActionId === `assign-${cust.id}` && { opacity: 0.6 },
                             ]}
                           >
                             <Text
@@ -948,11 +1142,16 @@ export function OwnerDashboardScreen({ token }: Props) {
               <Pressable
                 disabled={savingSettings}
                 onPress={handleSaveSettings}
-                style={[styles.saveBtn, savingSettings && { opacity: 0.6 }]}
+                style={[styles.saveBtn, savingSettings && { opacity: 0.7 }]}
               >
-                <Text style={styles.saveBtnText}>
-                  {savingSettings ? "Saving..." : "✓ Save Settings"}
-                </Text>
+                {savingSettings ? (
+                  <View style={styles.btnLoaderRow}>
+                    <ActivityIndicator size="small" color={COLORS.white} />
+                    <Text style={styles.saveBtnText}>Saving...</Text>
+                  </View>
+                ) : (
+                  <Text style={styles.saveBtnText}>✓ Save Settings</Text>
+                )}
               </Pressable>
             </View>
           </>
@@ -1087,6 +1286,7 @@ const styles = StyleSheet.create({
   rowGap: { flexDirection: "row", gap: 8, alignItems: "center" },
   saveBtn: { backgroundColor: COLORS.emerald, paddingVertical: 11, borderRadius: 12, alignItems: "center" },
   saveBtnText: { color: COLORS.white, fontSize: 13, fontWeight: "800" },
+  btnLoaderRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 },
   driverStatCard: {
     backgroundColor: COLORS.card,
     borderRadius: 16,
@@ -1134,6 +1334,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 8,
     gap: 4,
+  },
+  inlineEditBox: {
+    backgroundColor: COLORS.bg,
+    borderRadius: 12,
+    padding: 10,
+    gap: 8,
+    borderWidth: 1,
+    borderColor: COLORS.ocean,
   },
   salesItemRow: { flexDirection: "row", justifyContent: "space-between", gap: 8 },
   salesLine: { flex: 1, fontSize: 12, fontWeight: "700", color: COLORS.text },

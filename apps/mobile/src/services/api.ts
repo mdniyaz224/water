@@ -25,28 +25,60 @@ interface QueuedMutation {
   body: Record<string, unknown>;
 }
 
+type BusyListener = (isBusy: boolean) => void;
+const busyListeners = new Set<BusyListener>();
+let activeMutations = 0;
+
+export function subscribeApiBusy(listener: BusyListener): () => void {
+  busyListeners.add(listener);
+  listener(activeMutations > 0);
+  return () => {
+    busyListeners.delete(listener);
+  };
+}
+
+function notifyBusy() {
+  const busy = activeMutations > 0;
+  for (const listener of busyListeners) {
+    listener(busy);
+  }
+}
+
 async function request<T>(
   path: string,
   options: { method?: string; token?: string; body?: unknown } = {}
 ): Promise<T> {
-  const res = await fetch(`${API_BASE_URL}${path}`, {
-    method: options.method || "GET",
-    headers: {
-      "content-type": "application/json",
-      ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
-    },
-    body: options.body ? JSON.stringify(options.body) : undefined,
-  });
-
-  const data = (await res.json().catch(() => ({}))) as T & {
-    error?: string;
-    message?: string;
-  };
-
-  if (!res.ok) {
-    throw new Error(data.message || data.error || `Request failed (${res.status})`);
+  const method = options.method || "GET";
+  const isMutation = method !== "GET";
+  if (isMutation) {
+    activeMutations += 1;
+    notifyBusy();
   }
-  return data;
+  try {
+    const res = await fetch(`${API_BASE_URL}${path}`, {
+      method,
+      headers: {
+        "content-type": "application/json",
+        ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
+      },
+      body: options.body ? JSON.stringify(options.body) : undefined,
+    });
+
+    const data = (await res.json().catch(() => ({}))) as T & {
+      error?: string;
+      message?: string;
+    };
+
+    if (!res.ok) {
+      throw new Error(data.message || data.error || `Request failed (${res.status})`);
+    }
+    return data;
+  } finally {
+    if (isMutation) {
+      activeMutations = Math.max(0, activeMutations - 1);
+      notifyBusy();
+    }
+  }
 }
 
 export async function getOfflineQueueCount(): Promise<number> {
@@ -230,7 +262,14 @@ export const api = {
   updateDriver(
     token: string,
     driverId: string,
-    patch: { isActive?: boolean; area?: string | null; dailyTarget?: number | null }
+    patch: {
+      name?: string;
+      phone?: string;
+      pin?: string;
+      isActive?: boolean;
+      area?: string | null;
+      dailyTarget?: number | null;
+    }
   ) {
     return request(`/api/v1/owner/drivers/${driverId}`, {
       method: "PATCH",
@@ -249,6 +288,60 @@ export const api = {
 
   getSaasOverview(token: string) {
     return request<SaasOverviewResponse>("/api/v1/saas/overview", { token });
+  },
+
+  getSaasTenantUsers(token: string, tenantId: string) {
+    return request<{
+      users: Array<{
+        id: string;
+        tenantId: string | null;
+        name: string;
+        phone: string;
+        role: "owner" | "driver";
+        area?: string | null;
+        isActive: boolean;
+        createdAt: string;
+      }>;
+    }>(`/api/v1/saas/tenants/${tenantId}/users`, { token });
+  },
+
+  updateSaasTenant(
+    token: string,
+    tenantId: string,
+    patch: {
+      name?: string;
+      city?: string;
+      upiId?: string;
+      pricePerGallon?: number;
+      jarDepositAmount?: number;
+      vanStockDefault?: number;
+      plan?: PlanTier;
+      subStatus?: SubStatus;
+    }
+  ) {
+    return request<{ tenant: Tenant }>(`/api/v1/saas/tenants/${tenantId}`, {
+      method: "PATCH",
+      token,
+      body: patch,
+    });
+  },
+
+  updateSaasUser(
+    token: string,
+    userId: string,
+    patch: {
+      name?: string;
+      phone?: string;
+      pin?: string;
+      area?: string | null;
+      isActive?: boolean;
+    }
+  ) {
+    return request(`/api/v1/saas/users/${userId}`, {
+      method: "PATCH",
+      token,
+      body: patch,
+    });
   },
 
   onboardTenant(

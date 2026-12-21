@@ -682,6 +682,61 @@ export class WaterService {
     return { tenant: updated, subscription: record };
   }
 
+  async updateUserAccount(
+    userId: string,
+    patch: {
+      name?: string;
+      phone?: string;
+      pin?: string;
+      area?: string | null;
+      isActive?: boolean;
+      dailyTarget?: number | null;
+    }
+  ): Promise<
+    | { ok: true; user: { id: string; name: string; phone: string; role: string; tenantId: string | null; area: string | null; dailyTarget: number | null; isActive: boolean; createdAt: string } }
+    | { ok: false; code: "NOT_FOUND" | "PHONE_EXISTS" }
+  > {
+    const existing = await this.repos.users.findById(userId);
+    if (!existing) return { ok: false, code: "NOT_FOUND" };
+
+    const nextPhone = patch.phone?.trim();
+    if (nextPhone && nextPhone !== existing.phone) {
+      const conflict = await this.repos.users.findByPhone(nextPhone);
+      if (conflict && conflict.id !== existing.id) {
+        return { ok: false, code: "PHONE_EXISTS" };
+      }
+    }
+
+    const dbPatch: Partial<typeof existing> = {};
+    if (patch.name !== undefined) dbPatch.name = patch.name.trim();
+    if (nextPhone !== undefined) dbPatch.phone = nextPhone;
+    if (patch.pin !== undefined) dbPatch.pinHash = await hashPin(patch.pin);
+    if (patch.area !== undefined && existing.role === "driver") {
+      dbPatch.area = patch.area?.trim() || null;
+    }
+    if (patch.isActive !== undefined) dbPatch.isActive = patch.isActive;
+    if (patch.dailyTarget !== undefined) dbPatch.dailyTarget = patch.dailyTarget;
+
+    const updated =
+      Object.keys(dbPatch).length > 0 ? await this.repos.users.update(userId, dbPatch) : existing;
+    if (!updated) return { ok: false, code: "NOT_FOUND" };
+
+    return {
+      ok: true,
+      user: {
+        id: updated.id,
+        name: updated.name,
+        phone: updated.phone,
+        role: updated.role,
+        tenantId: updated.tenantId,
+        area: updated.area,
+        dailyTarget: updated.dailyTarget,
+        isActive: updated.isActive,
+        createdAt: updated.createdAt,
+      },
+    };
+  }
+
   async getOwnerDrivers(tenantId: string) {
     const [users, tenant] = await Promise.all([
       this.repos.users.findByTenant(tenantId),
@@ -704,20 +759,87 @@ export class WaterService {
   async updateOwnerDriver(
     tenantId: string,
     driverId: string,
-    patch: { isActive?: boolean; area?: string | null; dailyTarget?: number | null }
+    patch: {
+      name?: string;
+      phone?: string;
+      pin?: string;
+      isActive?: boolean;
+      area?: string | null;
+      dailyTarget?: number | null;
+    }
   ) {
     const user = await this.repos.users.findById(driverId);
-    if (!user || user.tenantId !== tenantId || user.role !== "driver") return null;
-    const updated = await this.repos.users.update(driverId, patch);
-    if (!updated) return null;
+    if (!user || user.tenantId !== tenantId || user.role !== "driver") {
+      return { ok: false as const, code: "NOT_FOUND" as const };
+    }
+    const res = await this.updateUserAccount(driverId, patch);
+    if (!res.ok) return res;
     const tenant = await this.repos.tenants.findById(tenantId);
     return {
-      id: updated.id,
-      name: updated.name,
-      phone: updated.phone,
-      area: updated.area,
-      dailyTarget: updated.dailyTarget ?? tenant?.vanStockDefault ?? 40,
-      isActive: updated.isActive,
+      ok: true as const,
+      driver: {
+        id: res.user.id,
+        name: res.user.name,
+        phone: res.user.phone,
+        area: res.user.area,
+        dailyTarget: res.user.dailyTarget ?? tenant?.vanStockDefault ?? 40,
+        isActive: res.user.isActive,
+      },
     };
+  }
+
+  async getSaasTenantUsers(tenantId: string) {
+    const [tenant, users] = await Promise.all([
+      this.repos.tenants.findById(tenantId),
+      this.repos.users.findByTenant(tenantId),
+    ]);
+    if (!tenant) return null;
+    return users
+      .filter((u) => u.role === "owner" || u.role === "driver")
+      .sort((a, b) => (a.role === "owner" ? 0 : 1) - (b.role === "owner" ? 0 : 1))
+      .map((u) => ({
+        id: u.id,
+        tenantId: u.tenantId,
+        name: u.name,
+        phone: u.phone,
+        role: u.role,
+        area: u.area,
+        isActive: u.isActive,
+        createdAt: u.createdAt,
+      }));
+  }
+
+  async updateSaasTenant(
+    tenantId: string,
+    patch: {
+      name?: string;
+      city?: string;
+      upiId?: string;
+      pricePerGallon?: number;
+      jarDepositAmount?: number;
+      vanStockDefault?: number;
+      plan?: PlanTier;
+      subStatus?: SubStatus;
+    }
+  ) {
+    return this.repos.tenants.update(tenantId, patch);
+  }
+
+  async updateSaasUser(
+    userId: string,
+    patch: {
+      name?: string;
+      phone?: string;
+      pin?: string;
+      area?: string | null;
+      isActive?: boolean;
+      dailyTarget?: number | null;
+    }
+  ) {
+    const user = await this.repos.users.findById(userId);
+    if (!user || user.role === "superadmin") {
+      return { ok: false as const, code: "NOT_FOUND" as const };
+    }
+    return this.updateUserAccount(userId, patch);
   }
 }

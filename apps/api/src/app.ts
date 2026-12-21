@@ -115,9 +115,31 @@ const updateSettingsSchema = z.object({
 });
 
 const updateDriverSchema = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
+  phone: z.string().trim().min(6).max(20).optional(),
+  pin: z.string().trim().min(4).max(8).optional(),
   isActive: z.boolean().optional(),
-  area: z.string().max(80).nullable().optional(),
+  area: z.string().trim().max(80).nullable().optional(),
   dailyTarget: z.number().int().min(1).max(1000).nullable().optional(),
+});
+
+const updateSaasTenantSchema = z.object({
+  name: z.string().trim().min(2).max(80).optional(),
+  city: z.string().trim().min(2).max(60).optional(),
+  upiId: z.string().trim().min(3).max(80).optional(),
+  pricePerGallon: z.number().int().min(5).max(500).optional(),
+  jarDepositAmount: z.number().int().min(0).max(2000).optional(),
+  vanStockDefault: z.number().int().min(5).max(500).optional(),
+  plan: z.enum(["starter", "growth", "pro"]).optional(),
+  subStatus: z.enum(["trial", "active", "suspended"]).optional(),
+});
+
+const updateSaasUserSchema = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
+  phone: z.string().trim().min(6).max(20).optional(),
+  pin: z.string().trim().min(4).max(8).optional(),
+  area: z.string().trim().max(80).nullable().optional(),
+  isActive: z.boolean().optional(),
 });
 
 export function createApp(repos: RepositoryBundle, jwtSecret: string) {
@@ -437,11 +459,14 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
     if (!parsed.success) {
       return c.json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() }, 400);
     }
-    const updated = await service.updateOwnerDriver(auth.tenantId!, driverId, parsed.data);
-    if (!updated) {
+    const res = await service.updateOwnerDriver(auth.tenantId!, driverId, parsed.data);
+    if (!res.ok) {
+      if (res.code === "PHONE_EXISTS") {
+        return c.json({ error: "PHONE_EXISTS", message: "Phone number already registered" }, 409);
+      }
       return c.json({ error: "NOT_FOUND", message: "Driver not found" }, 404);
     }
-    return c.json({ driver: updated });
+    return c.json({ driver: res.driver });
   });
 
   // =========================================================
@@ -463,6 +488,44 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
     }
     const created = await service.onboardTenant(parsed.data);
     return c.json(created, 201);
+  });
+
+  app.get("/api/v1/saas/tenants/:id/users", async (c) => {
+    const id = c.req.param("id");
+    const users = await service.getSaasTenantUsers(id);
+    if (!users) {
+      return c.json({ error: "NOT_FOUND", message: "Tenant not found" }, 404);
+    }
+    return c.json({ users });
+  });
+
+  app.patch("/api/v1/saas/tenants/:id", async (c) => {
+    const id = c.req.param("id");
+    const parsed = updateSaasTenantSchema.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) {
+      return c.json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() }, 400);
+    }
+    const updated = await service.updateSaasTenant(id, parsed.data);
+    if (!updated) {
+      return c.json({ error: "NOT_FOUND", message: "Tenant not found" }, 404);
+    }
+    return c.json({ tenant: updated });
+  });
+
+  app.patch("/api/v1/saas/users/:id", async (c) => {
+    const id = c.req.param("id");
+    const parsed = updateSaasUserSchema.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) {
+      return c.json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() }, 400);
+    }
+    const res = await service.updateSaasUser(id, parsed.data);
+    if (!res.ok) {
+      if (res.code === "PHONE_EXISTS") {
+        return c.json({ error: "PHONE_EXISTS", message: "Phone number already registered" }, 409);
+      }
+      return c.json({ error: "NOT_FOUND", message: "User not found" }, 404);
+    }
+    return c.json({ user: res.user });
   });
 
   app.patch("/api/v1/saas/tenants/:id/subscription", async (c) => {

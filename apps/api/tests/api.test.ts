@@ -534,4 +534,282 @@ describe("AquaFlow Multi-Tenant SaaS API", () => {
     const adminBody = (await adminUpdate.json()) as { user: { name: string } };
     assert.equal(adminBody.user.name, "Chief Admin");
   });
+
+  it("allows water dealer to edit driver details and super admin to edit agency, dealer, and driver", async () => {
+    const app = await setupTestApp();
+    const owner = await login(app, "9820000001", "1111");
+    const driver = await login(app, "9820000002", "2222");
+    const superAdmin = await login(app, "9999999999", "0000");
+
+    // 1. Water dealer edits driver details (name, phone, area, pin)
+    const dealerDriverRes = await app.request(`/api/v1/owner/drivers/${driver.user.id}`, {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${owner.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        name: "Sanjay Edited",
+        phone: "9820000088",
+        area: "Sector 5",
+        pin: "8888",
+      }),
+    });
+    assert.equal(dealerDriverRes.status, 200);
+    const dealerDriverBody = (await dealerDriverRes.json()) as {
+      driver: { id: string; name: string; phone: string; area: string | null };
+    };
+    assert.equal(dealerDriverBody.driver.name, "Sanjay Edited");
+    assert.equal(dealerDriverBody.driver.phone, "9820000088");
+    assert.equal(dealerDriverBody.driver.area, "Sector 5");
+
+    // Driver can log in with updated phone & PIN
+    const updatedDriver = await login(app, "9820000088", "8888");
+    assert.equal(updatedDriver.user.id, driver.user.id);
+
+    // Duplicate phone rejected with 409
+    const dupDriverPhone = await app.request(`/api/v1/owner/drivers/${driver.user.id}`, {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${owner.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ phone: "9820000001" }),
+    });
+    assert.equal(dupDriverPhone.status, 409);
+
+    // Driver cannot call superadmin edit endpoint
+    const forbiddenSaas = await app.request(`/api/v1/saas/users/${driver.user.id}`, {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${updatedDriver.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ name: "Hacker" }),
+    });
+    assert.equal(forbiddenSaas.status, 403);
+
+    // 2. Super admin lists agency users (owner + drivers)
+    const usersRes = await app.request("/api/v1/saas/tenants/tenant-ganga-01/users", {
+      headers: { authorization: `Bearer ${superAdmin.token}` },
+    });
+    assert.equal(usersRes.status, 200);
+    const usersBody = (await usersRes.json()) as {
+      users: Array<{ id: string; role: string; phone: string }>;
+    };
+    assert.ok(usersBody.users.some((u) => u.id === owner.user.id && u.role === "owner"));
+    assert.ok(usersBody.users.some((u) => u.id === driver.user.id && u.role === "driver"));
+
+    // 3. Super admin edits Water Dealer agency details
+    const tenantPatchRes = await app.request("/api/v1/saas/tenants/tenant-ganga-01", {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${superAdmin.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        name: "Ganga Pure Water Pro",
+        city: "Patna",
+        upiId: "gangapro@upi",
+        pricePerGallon: 45,
+        vanStockDefault: 50,
+        plan: "pro",
+        subStatus: "active",
+      }),
+    });
+    assert.equal(tenantPatchRes.status, 200);
+    const tenantPatchBody = (await tenantPatchRes.json()) as {
+      tenant: { name: string; city: string; pricePerGallon: number; plan: string };
+    };
+    assert.equal(tenantPatchBody.tenant.name, "Ganga Pure Water Pro");
+    assert.equal(tenantPatchBody.tenant.city, "Patna");
+    assert.equal(tenantPatchBody.tenant.pricePerGallon, 45);
+    assert.equal(tenantPatchBody.tenant.plan, "pro");
+
+    // 4. Super admin edits Water Dealer (owner) user & driver user
+    const saasOwnerRes = await app.request(`/api/v1/saas/users/${owner.user.id}`, {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${superAdmin.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        name: "Ramesh Dealer",
+        phone: "9820000099",
+        pin: "9999",
+      }),
+    });
+    assert.equal(saasOwnerRes.status, 200);
+    const saasOwnerBody = (await saasOwnerRes.json()) as {
+      user: { name: string; phone: string };
+    };
+    assert.equal(saasOwnerBody.user.name, "Ramesh Dealer");
+    assert.equal(saasOwnerBody.user.phone, "9820000099");
+    await login(app, "9820000099", "9999");
+
+    const saasDriverRes = await app.request(`/api/v1/saas/users/${driver.user.id}`, {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${superAdmin.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        name: "Sanjay By Admin",
+        area: "Main Chowk",
+        isActive: false,
+      }),
+    });
+    assert.equal(saasDriverRes.status, 200);
+    const saasDriverBody = (await saasDriverRes.json()) as {
+      user: { name: string; area: string | null; isActive: boolean };
+    };
+    assert.equal(saasDriverBody.user.name, "Sanjay By Admin");
+    assert.equal(saasDriverBody.user.area, "Main Chowk");
+    assert.equal(saasDriverBody.user.isActive, false);
+  });
+
+  it("creates 5 water dealers, each with 2 delivery partners and 5 customers, with full isolation", async () => {
+    const app = await setupTestApp();
+    const superAdmin = await login(app, "9999999999", "0000");
+
+    const createdDealers: Array<{
+      tenantId: string;
+      name: string;
+      ownerPhone: string;
+      ownerPin: string;
+      driverIds: string[];
+      driverPhones: string[];
+    }> = [];
+
+    for (let d = 1; d <= 5; d++) {
+      const ownerPhone = `98500${d}0001`;
+      const ownerPin = `100${d}`;
+      const onboardRes = await app.request("/api/v1/saas/tenants", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${superAdmin.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          name: `Pure Drop Agency ${d}`,
+          city: `Metro City ${d}`,
+          upiId: `puredrop${d}@upi`,
+          pricePerGallon: 35 + d * 5,
+          plan: "growth",
+          ownerName: `Dealer Owner ${d}`,
+          ownerPhone,
+          ownerPin,
+        }),
+      });
+      assert.equal(onboardRes.status, 201);
+      const onboardBody = (await onboardRes.json()) as {
+        tenant: { id: string; name: string };
+      };
+
+      const owner = await login(app, ownerPhone, ownerPin);
+      const driverIds: string[] = [];
+      const driverPhones: string[] = [];
+
+      // Create 2 delivery partners for this water dealer
+      for (let p = 1; p <= 2; p++) {
+        const drvPhone = `9851${d}0000${p}`;
+        const drvRes = await app.request("/api/v1/owner/drivers", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${owner.token}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            name: `Partner ${d}-${p}`,
+            phone: drvPhone,
+            pin: "2222",
+            area: `Zone ${d}-${p}`,
+            dailyTarget: 35 + p * 5,
+          }),
+        });
+        assert.equal(drvRes.status, 201);
+        const drvBody = (await drvRes.json()) as { driver: { id: string } };
+        driverIds.push(drvBody.driver.id);
+        driverPhones.push(drvPhone);
+      }
+
+      // Create 5 customers for this water dealer (3 for partner 1, 2 for partner 2)
+      for (let c = 1; c <= 5; c++) {
+        const assignedDriverId = c <= 3 ? driverIds[0] : driverIds[1];
+        const custRes = await app.request("/api/v1/owner/customers", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${owner.token}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            name: `Dealer ${d} Customer ${c}`,
+            phone: `9852${d}0000${c}`,
+            address: `Plot ${c}, Sector ${d}`,
+            landmark: `Near Gate ${c}`,
+            photoUrl: c % 2 === 0 ? "shop:amber" : "avatar:sky",
+            billingType: c % 2 === 0 ? "monthly" : "daily",
+            defaultQty: (c % 3) + 1,
+            assignedDriverId,
+          }),
+        });
+        assert.equal(custRes.status, 201);
+      }
+
+      createdDealers.push({
+        tenantId: onboardBody.tenant.id,
+        name: onboardBody.tenant.name,
+        ownerPhone,
+        ownerPin,
+        driverIds,
+        driverPhones,
+      });
+    }
+
+    // Verify Super Admin sees all 5 new dealers (7 total with 2 seed dealers) with 2 drivers & 5 customers each
+    const overviewRes = await app.request("/api/v1/saas/overview", {
+      headers: { authorization: `Bearer ${superAdmin.token}` },
+    });
+    assert.equal(overviewRes.status, 200);
+    const overviewBody = (await overviewRes.json()) as {
+      kpis: { totalTenants: number };
+      tenants: Array<{ id: string; driversCount: number; customersCount: number }>;
+    };
+    assert.equal(overviewBody.kpis.totalTenants, 7);
+
+    for (const dealer of createdDealers) {
+      const tenantSummary = overviewBody.tenants.find((t) => t.id === dealer.tenantId);
+      assert.ok(tenantSummary);
+      assert.equal(tenantSummary.driversCount, 2);
+      assert.equal(tenantSummary.customersCount, 5);
+
+      const owner = await login(app, dealer.ownerPhone, dealer.ownerPin);
+      const dashRes = await app.request("/api/v1/owner/dashboard", {
+        headers: { authorization: `Bearer ${owner.token}` },
+      });
+      assert.equal(dashRes.status, 200);
+      const dashBody = (await dashRes.json()) as {
+        cards: unknown[];
+        driverStats: Array<{ driverId: string; assignedCustomersCount: number }>;
+      };
+      assert.equal(dashBody.cards.length, 5);
+
+      // Driver 1 has 3 customers, Driver 2 has 2 customers
+      const d1 = await login(app, dealer.driverPhones[0], "2222");
+      const r1 = await app.request("/api/v1/driver/route", {
+        headers: { authorization: `Bearer ${d1.token}` },
+      });
+      assert.equal(r1.status, 200);
+      const r1Body = (await r1.json()) as { cards: unknown[] };
+      assert.equal(r1Body.cards.length, 3);
+
+      const d2 = await login(app, dealer.driverPhones[1], "2222");
+      const r2 = await app.request("/api/v1/driver/route", {
+        headers: { authorization: `Bearer ${d2.token}` },
+      });
+      assert.equal(r2.status, 200);
+      const r2Body = (await r2.json()) as { cards: unknown[] };
+      assert.equal(r2Body.cards.length, 2);
+    }
+  });
 });

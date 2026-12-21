@@ -59,6 +59,7 @@ export function DriverScreen({ token }: Props) {
   const [qrVisible, setQrVisible] = useState(false);
   const [walkInVisible, setWalkInVisible] = useState(false);
   const [historyVisible, setHistoryVisible] = useState(false);
+  const [rollingBackId, setRollingBackId] = useState<string | null>(null);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -180,34 +181,35 @@ export function DriverScreen({ token }: Props) {
 
   async function handleRollback() {
     const last = undoStack[undoStack.length - 1];
-    if (!last) return;
+    if (!last || rollingBackId) return;
+    setRollingBackId(last.deliveryId);
     setUndoStack((prev) => prev.slice(0, -1));
 
-    if (last.isWalkin) {
-      setCards((prev) => prev.filter((c) => c.delivery.id !== last.deliveryId));
-      setVanStockRemaining((v) => v + last.prevCard.delivery.deliveredQty);
-      setToast("↺ Rolled back Walk-In sale");
-    } else {
-      setCards((prev) => {
-        const rest = prev.filter((c) => c.delivery.id !== last.deliveryId);
-        return [last.prevCard, ...rest];
-      });
-      if (last.prevCard.delivery.status === "pending") {
-        // Restore van stock if we had subtracted it
-        await loadRoute();
-      }
-      setToast(`↺ Rolled back ${last.prevCard.customer?.name ?? "stop"}`);
-    }
-
     try {
-      await api.rollbackDelivery(token, last.deliveryId);
-      await loadRoute();
-    } catch {
-      await enqueueOfflineMutation({
-        path: "/api/v1/driver/rollback",
-        method: "POST",
-        body: { deliveryId: last.deliveryId },
-      });
+      if (last.isWalkin) {
+        setCards((prev) => prev.filter((c) => c.delivery.id !== last.deliveryId));
+        setVanStockRemaining((v) => v + last.prevCard.delivery.deliveredQty);
+        setToast("↺ Rolled back Walk-In sale");
+      } else {
+        setCards((prev) => {
+          const rest = prev.filter((c) => c.delivery.id !== last.deliveryId);
+          return [last.prevCard, ...rest];
+        });
+        setToast(`↺ Rolled back ${last.prevCard.customer?.name ?? "stop"}`);
+      }
+
+      try {
+        await api.rollbackDelivery(token, last.deliveryId);
+        await loadRoute();
+      } catch {
+        await enqueueOfflineMutation({
+          path: "/api/v1/driver/rollback",
+          method: "POST",
+          body: { deliveryId: last.deliveryId },
+        });
+      }
+    } finally {
+      setRollingBackId(null);
     }
   }
 
@@ -538,11 +540,15 @@ export function DriverScreen({ token }: Props) {
             <Text style={styles.walkInText}>🚶 + Walk-In</Text>
           </Pressable>
           <Pressable
-            disabled={!undoStack.length}
+            disabled={!undoStack.length || Boolean(rollingBackId)}
             onPress={handleRollback}
-            style={[styles.undoBtn, { opacity: undoStack.length ? 1 : 0.35 }]}
+            style={[styles.undoBtn, { opacity: undoStack.length && !rollingBackId ? 1 : 0.35 }]}
           >
-            <Text style={styles.undoBtnText}>↺</Text>
+            {rollingBackId ? (
+              <ActivityIndicator size="small" color={COLORS.white} />
+            ) : (
+              <Text style={styles.undoBtnText}>↺</Text>
+            )}
           </Pressable>
         </View>
 
@@ -620,14 +626,24 @@ export function DriverScreen({ token }: Props) {
                       </Text>
                     </View>
                     <Pressable
+                      disabled={rollingBackId === item.delivery.id}
                       onPress={async () => {
-                        await api.rollbackDelivery(token, item.delivery.id);
-                        await loadRoute();
-                        setToast("↺ Rolled back stop to deck");
+                        setRollingBackId(item.delivery.id);
+                        try {
+                          await api.rollbackDelivery(token, item.delivery.id);
+                          await loadRoute();
+                          setToast("↺ Rolled back stop to deck");
+                        } finally {
+                          setRollingBackId(null);
+                        }
                       }}
-                      style={styles.histUndoBtn}
+                      style={[styles.histUndoBtn, rollingBackId === item.delivery.id && { opacity: 0.65 }]}
                     >
-                      <Text style={styles.histUndoText}>↺ Undo</Text>
+                      {rollingBackId === item.delivery.id ? (
+                        <ActivityIndicator size="small" color={COLORS.white} />
+                      ) : (
+                        <Text style={styles.histUndoText}>↺ Undo</Text>
+                      )}
                     </Pressable>
                   </View>
                 ))

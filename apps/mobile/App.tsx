@@ -2,7 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { StatusBar } from "expo-status-bar";
 import React, { useEffect, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { DriverScreen } from "./src/screens/DriverScreen";
@@ -10,6 +10,7 @@ import { LoginScreen } from "./src/screens/LoginScreen";
 import { OwnerDashboardScreen } from "./src/screens/OwnerDashboardScreen";
 import { ProfileScreen } from "./src/screens/ProfileScreen";
 import { SaasAdminScreen } from "./src/screens/SaasAdminScreen";
+import { subscribeApiBusy } from "./src/services/api";
 import { COLORS } from "./src/theme/colors";
 import type { AuthUser, Tenant } from "./src/types/app";
 
@@ -42,6 +43,9 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>("dashboard");
   // Keep screen light continuously ON by default so phone never sleeps mid-delivery
   const [keepScreenOn, setKeepScreenOn] = useState(true);
+  const [apiBusy, setApiBusy] = useState(false);
+
+  useEffect(() => subscribeApiBusy(setApiBusy), []);
 
   useEffect(() => {
     if (keepScreenOn) {
@@ -192,6 +196,14 @@ export default function App() {
               </View>
             </View>
           )}
+          {apiBusy && (
+            <View pointerEvents="none" style={styles.globalLoaderWrap}>
+              <View style={styles.globalLoaderPill}>
+                <ActivityIndicator size="small" color={COLORS.white} />
+                <Text style={styles.globalLoaderText}>Syncing...</Text>
+              </View>
+            </View>
+          )}
         </SafeAreaView>
       </SafeAreaProvider>
     </GestureHandlerRootView>
@@ -299,4 +311,24 @@ const styles = StyleSheet.create({
   navIcon: { fontSize: 16 },
   navText: { fontSize: 11, fontWeight: "700", color: COLORS.muted },
   navTextActive: { color: COLORS.ocean, fontWeight: "800" },
+  globalLoaderWrap: {
+    position: "absolute",
+    top: 44,
+    left: 0,
+    right: 0,
+    alignItems: "center",
+    zIndex: 999,
+  },
+  globalLoaderPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "rgba(15, 23, 42, 0.92)",
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 99,
+    borderWidth: 1,
+    borderColor: "rgba(56, 189, 248, 0.45)",
+  },
+  globalLoaderText: { color: COLORS.white, fontSize: 12, fontWeight: "800" },
 });

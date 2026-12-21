@@ -8,13 +8,17 @@
     "android": {
       "package": "com.aquaflow.watersaas",
       "permissions": [
-        "CAMERA",
-        "READ_EXTERNAL_STORAGE"
+        "android.permission.CAMERA",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.RECORD_AUDIO"
       ]
     },
     "ios": {
       "bundleIdentifier": "com.aquaflow.watersaas",
       "supportsTablet": false
+    },
+    "web": {
+      "bundler": "metro"
     },
     "plugins": [
       [
@@ -23,6 +27,11 @@
           "photosPermission": "Allow AquaFlow to attach customer or shop photos for delivery drivers."
         }
       ]
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "c0006cd0-c38d-4932-bf25-92af9123fb4a"
+      }
+    }
   }
 }

@@ -16,8 +16,8 @@ interface Props {
 }
 
 export function LoginScreen({ onSuccess }: Props) {
-  const [phone, setPhone] = useState("9820000002");
-  const [pin, setPin] = useState("2222");
+  const [phone, setPhone] = useState(__DEV__ ? "9820000002" : "");
+  const [pin, setPin] = useState(__DEV__ ? "2222" : "");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -84,42 +84,44 @@ export function LoginScreen({ onSuccess }: Props) {
         </Pressable>
       </View>
 
-      {/* Quick Demo Role Buttons */}
-      <View style={styles.demoSection}>
-        <Text style={styles.demoTitle}>Quick Demo Accounts (Seeded DB)</Text>
-        <View style={styles.demoRow}>
-          <Pressable
-            onPress={() => {
-              setPhone("9820000002");
-              setPin("2222");
-              handleLogin("9820000002", "2222");
-            }}
-            style={styles.demoChip}
-          >
-            <Text style={styles.demoChipText}>🚚 Driver (Ganga)</Text>
-          </Pressable>
-          <Pressable
-            onPress={() => {
-              setPhone("9820000001");
-              setPin("1111");
-              handleLogin("9820000001", "1111");
-            }}
-            style={styles.demoChip}
-          >
-            <Text style={styles.demoChipText}>📊 Owner (Ganga)</Text>
-          </Pressable>
-          <Pressable
-            onPress={() => {
-              setPhone("9999999999");
-              setPin("0000");
-              handleLogin("9999999999", "0000");
-            }}
-            style={[styles.demoChip, { borderColor: COLORS.navyDark }]}
-          >
-            <Text style={styles.demoChipText}>👑 My SaaS</Text>
-          </Pressable>
+      {/* Quick Demo Role Buttons (dev only; hidden in release APK) */}
+      {__DEV__ && (
+        <View style={styles.demoSection}>
+          <Text style={styles.demoTitle}>Quick Demo Accounts (Seeded DB)</Text>
+          <View style={styles.demoRow}>
+            <Pressable
+              onPress={() => {
+                setPhone("9820000002");
+                setPin("2222");
+                handleLogin("9820000002", "2222");
+              }}
+              style={styles.demoChip}
+            >
+              <Text style={styles.demoChipText}>🚚 Driver (Ganga)</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => {
+                setPhone("9820000001");
+                setPin("1111");
+                handleLogin("9820000001", "1111");
+              }}
+              style={styles.demoChip}
+            >
+              <Text style={styles.demoChipText}>📊 Owner (Ganga)</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => {
+                setPhone("9999999999");
+                setPin("0000");
+                handleLogin("9999999999", "0000");
+              }}
+              style={[styles.demoChip, { borderColor: COLORS.navyDark }]}
+            >
+              <Text style={styles.demoChipText}>👑 My SaaS</Text>
+            </Pressable>
+          </View>
         </View>
-      </View>
+      )}
     </View>
   );
 }

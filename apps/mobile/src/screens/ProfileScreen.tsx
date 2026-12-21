@@ -1,5 +1,16 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import {
+  ActivityIndicator,
+  Alert,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
 import { api, flushOfflineQueue, getOfflineQueueCount } from "../services/api";
 import { COLORS } from "../theme/colors";
 import type { AuthUser, Tenant } from "../types/app";
@@ -114,6 +125,11 @@ export function ProfileScreen({
   }
 
   function confirmSignOut() {
+    if (Platform.OS === "web") {
+      const ok = typeof window !== "undefined" ? window.confirm("Are you sure you want to sign out of AquaFlow?") : true;
+      if (ok) onLogout();
+      return;
+    }
     Alert.alert("Sign Out", "Are you sure you want to sign out of AquaFlow?", [
       { text: "Cancel", style: "cancel" },
       { text: "Sign Out", style: "destructive", onPress: onLogout },
@@ -203,11 +219,16 @@ export function ProfileScreen({
           <Pressable
             disabled={saving}
             onPress={handleSaveProfile}
-            style={[styles.saveBtn, saving && { opacity: 0.6 }]}
+            style={[styles.saveBtn, saving && { opacity: 0.7 }]}
           >
-            <Text style={styles.saveBtnText}>
-              {saving ? "Saving..." : "✓ Save Profile"}
-            </Text>
+            {saving ? (
+              <View style={styles.btnLoaderRow}>
+                <ActivityIndicator size="small" color={COLORS.white} />
+                <Text style={styles.saveBtnText}>Saving...</Text>
+              </View>
+            ) : (
+              <Text style={styles.saveBtnText}>✓ Save Profile</Text>
+            )}
           </Pressable>
         </View>
       )}
@@ -278,9 +299,13 @@ export function ProfileScreen({
               <Pressable
                 disabled={syncing}
                 onPress={handleSyncNow}
-                style={[styles.syncBtn, syncing && { opacity: 0.6 }]}
+                style={[styles.syncBtn, syncing && { opacity: 0.7 }]}
               >
-                <Text style={styles.syncBtnText}>{syncing ? "Syncing..." : "Sync Now"}</Text>
+                {syncing ? (
+                  <ActivityIndicator size="small" color={COLORS.white} />
+                ) : (
+                  <Text style={styles.syncBtnText}>Sync Now</Text>
+                )}
               </Pressable>
             ) : (
               <Text style={styles.syncedTag}>Synced ✓</Text>
@@ -430,4 +455,5 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   saveBtnText: { color: COLORS.white, fontSize: 13, fontWeight: "800" },
+  btnLoaderRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 },
 });

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import QRCode from "react-native-qrcode-svg";
 import { COLORS } from "../theme/colors";
 import type { Customer, Delivery, PaymentMode, Tenant } from "../types/app";
@@ -151,11 +151,18 @@ export function PaymentQrModal({
               <Pressable
                 onPress={handleMarkPaid}
                 disabled={submitting || paidToday}
-                style={[styles.confirmBtn, (submitting || paidToday) && { opacity: 0.6 }]}
+                style={[styles.confirmBtn, (submitting || paidToday) && { opacity: 0.65 }]}
               >
-                <Text style={styles.confirmBtnText}>
-                  {paidToday ? "✅ Paid (Synced)" : `✓ Payment Received · ₹${amount}`}
-                </Text>
+                {submitting ? (
+                  <View style={styles.btnLoaderRow}>
+                    <ActivityIndicator size="small" color={COLORS.white} />
+                    <Text style={styles.confirmBtnText}>Saving Payment...</Text>
+                  </View>
+                ) : (
+                  <Text style={styles.confirmBtnText}>
+                    {paidToday ? "✅ Paid (Synced)" : `✓ Payment Received · ₹${amount}`}
+                  </Text>
+                )}
               </Pressable>
               <Pressable onPress={onClose} style={styles.cancelBtn}>
                 <Text style={styles.cancelBtnText}>Close</Text>
@@ -255,6 +262,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   confirmBtnText: { color: COLORS.white, fontSize: 13, fontWeight: "800" },
+  btnLoaderRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 },
   cancelBtn: {
     paddingHorizontal: 16,
     paddingVertical: 13,
