@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Image, Modal, StyleSheet, Text, TextInput, View } from "react-native";
+import { Pressable } from "./SoftPressable";
 import QRCode from "react-native-qrcode-svg";
 import { COLORS } from "../theme/colors";
 import type { Tenant } from "../types/app";
@@ -163,7 +164,15 @@ export function WalkInModal({ visible, tenant, onClose, onComplete }: Props) {
               <View style={styles.qrBox}>
                 <Text style={styles.qrTitle}>🚶 Walk-In Instant QR</Text>
                 <Text style={styles.qrAmount}>₹{total}</Text>
-                <QRCode value={upiUri} size={160} color="#0F172A" backgroundColor="#FFFFFF" />
+                {tenant.qrImageUrl ? (
+                  <Image
+                    source={{ uri: tenant.qrImageUrl }}
+                    style={{ width: 164, height: 164, borderRadius: 10 }}
+                    resizeMode="contain"
+                  />
+                ) : (
+                  <QRCode value={upiUri} size={160} color="#0F172A" backgroundColor="#FFFFFF" />
+                )}
                 <Text style={styles.qrUpi}>UPI: {tenant.upiId}</Text>
               </View>
               <View style={styles.payBtns}>

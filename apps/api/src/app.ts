@@ -1,6 +1,8 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { z } from "zod";
 import {
   createAuthMiddleware,
@@ -48,7 +50,7 @@ const walkinSchema = z.object({
 const paymentSchema = z.object({
   customerId: z.string().min(1),
   deliveryId: z.string().optional(),
-  mode: z.enum(["daily_qr", "monthly_qr", "daily_cash", "walkin_cash", "walkin_qr"]),
+  mode: z.enum(["daily_qr", "monthly_qr", "daily_cash", "monthly_cash", "walkin_cash", "walkin_qr"]),
   amount: z.number().int().min(1),
   clientTxId: z.string().optional(),
 });
@@ -109,6 +111,7 @@ const updateCustomerSchema = z.object({
 
 const updateSettingsSchema = z.object({
   upiId: z.string().min(3).max(80).optional(),
+  qrImageUrl: z.string().max(400_000).nullable().optional(),
   pricePerGallon: z.number().int().min(5).max(500).optional(),
   jarDepositAmount: z.number().int().min(0).max(2000).optional(),
   vanStockDefault: z.number().int().min(5).max(500).optional(),
@@ -127,6 +130,7 @@ const updateSaasTenantSchema = z.object({
   name: z.string().trim().min(2).max(80).optional(),
   city: z.string().trim().min(2).max(60).optional(),
   upiId: z.string().trim().min(3).max(80).optional(),
+  qrImageUrl: z.string().max(400_000).nullable().optional(),
   pricePerGallon: z.number().int().min(5).max(500).optional(),
   jarDepositAmount: z.number().int().min(0).max(2000).optional(),
   vanStockDefault: z.number().int().min(5).max(500).optional(),
@@ -152,6 +156,27 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
 
   app.get("/health", (c) => {
     return c.json({ ok: true, dbDialect: repos.dialect });
+  });
+
+  app.get("/test-guide.pdf", (c) => {
+    const candidates = [
+      path.resolve(process.cwd(), "assets/AquaFlow-Feature-Test-Guide.pdf"),
+      path.resolve(process.cwd(), "../../AquaFlow-Feature-Test-Guide.pdf"),
+      path.resolve(process.cwd(), "AquaFlow-Feature-Test-Guide.pdf"),
+    ];
+    const filePath = candidates.find((p) => fs.existsSync(p));
+    if (!filePath) {
+      return c.json({ error: "NOT_FOUND", message: "Test guide PDF not found" }, 404);
+    }
+    const buf = fs.readFileSync(filePath);
+    return new Response(buf, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": 'attachment; filename="AquaFlow-Feature-Test-Guide.pdf"',
+        "Content-Length": String(buf.length),
+      },
+    });
   });
 
   // =========================================================

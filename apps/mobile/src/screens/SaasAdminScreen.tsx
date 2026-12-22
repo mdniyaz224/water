@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
-  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -10,6 +9,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { Pressable } from "../components/SoftPressable";
 import { api } from "../services/api";
 import { COLORS } from "../theme/colors";
 import type { SaasOverviewResponse } from "../types/app";
@@ -269,6 +269,7 @@ export function SaasAdminScreen({ token }: Props) {
     <ScrollView
       style={styles.container}
       contentContainerStyle={styles.content}
+      keyboardShouldPersistTaps="handled"
       refreshControl={
         <RefreshControl
           refreshing={refreshing}

@@ -58,6 +58,9 @@ jest.mock("react-native-gesture-handler", () => {
   const mockReact = require("react");
   const { View } = require("react-native");
   const chainable = {
+    minDistance: () => chainable,
+    activeOffsetX: () => chainable,
+    failOffsetY: () => chainable,
     onUpdate: () => chainable,
     onEnd: () => chainable,
   };

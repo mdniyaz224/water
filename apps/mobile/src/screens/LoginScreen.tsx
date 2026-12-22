@@ -1,12 +1,12 @@
 import React, { useState } from "react";
 import {
   ActivityIndicator,
-  Pressable,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from "react-native";
+import { Pressable } from "../components/SoftPressable";
 import { api } from "../services/api";
 import { COLORS } from "../theme/colors";
 import type { AuthUser, Tenant } from "../types/app";

@@ -46,11 +46,11 @@ function notifyBusy() {
 
 async function request<T>(
   path: string,
-  options: { method?: string; token?: string; body?: unknown } = {}
+  options: { method?: string; token?: string; body?: unknown; silent?: boolean } = {}
 ): Promise<T> {
   const method = options.method || "GET";
-  const isMutation = method !== "GET";
-  if (isMutation) {
+  const trackBusy = method !== "GET" && !options.silent;
+  if (trackBusy) {
     activeMutations += 1;
     notifyBusy();
   }
@@ -74,7 +74,7 @@ async function request<T>(
     }
     return data;
   } finally {
-    if (isMutation) {
+    if (trackBusy) {
       activeMutations = Math.max(0, activeMutations - 1);
       notifyBusy();
     }
@@ -183,13 +183,14 @@ export const api = {
     return request("/api/v1/driver/payment", { method: "POST", token, body });
   },
 
-  getOwnerDashboard(token: string) {
-    return request<OwnerDashboardResponse>("/api/v1/owner/dashboard", { token });
+  getOwnerDashboard(token: string, opts?: { silent?: boolean }) {
+    return request<OwnerDashboardResponse>("/api/v1/owner/dashboard", { token, silent: opts?.silent });
   },
 
-  getOwnerReport(token: string, period: "daily" | "weekly" | "monthly") {
+  getOwnerReport(token: string, period: "daily" | "weekly" | "monthly", opts?: { silent?: boolean }) {
     return request<OwnerReportResponse>(`/api/v1/owner/reports?period=${period}`, {
       token,
+      silent: opts?.silent,
     });
   },
 
@@ -234,6 +235,7 @@ export const api = {
     token: string,
     patch: Partial<{
       upiId: string;
+      qrImageUrl: string | null;
       pricePerGallon: number;
       jarDepositAmount: number;
       vanStockDefault: number;
@@ -246,10 +248,10 @@ export const api = {
     });
   },
 
-  getOwnerDrivers(token: string) {
+  getOwnerDrivers(token: string, opts?: { silent?: boolean }) {
     return request<{
       drivers: Array<{ id: string; name: string; phone: string; area?: string | null; dailyTarget: number; isActive: boolean }>;
-    }>("/api/v1/owner/drivers", { token });
+    }>("/api/v1/owner/drivers", { token, silent: opts?.silent });
   },
 
   createDriver(
@@ -312,6 +314,7 @@ export const api = {
       name?: string;
       city?: string;
       upiId?: string;
+      qrImageUrl?: string | null;
       pricePerGallon?: number;
       jarDepositAmount?: number;
       vanStockDefault?: number;

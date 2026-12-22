@@ -4,7 +4,8 @@
   "private": true,
   "main": "index.ts",
   "scripts": {
-    "start": "node ./scripts/run-expo.cjs start",
+    "start": "node ./scripts/run-expo.cjs start --clear",
+    "start:tunnel": "node ./scripts/run-expo.cjs start --tunnel --clear",
     "android": "node ./scripts/run-expo.cjs start --android",
     "ios": "node ./scripts/run-expo.cjs start --ios",
     "web": "node ./scripts/run-expo.cjs start --web",

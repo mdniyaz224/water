@@ -1,6 +1,7 @@
 import React from "react";
 import { Alert } from "react-native";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react-native";
+import { PaymentQrModal } from "../src/components/PaymentQrModal";
 import { WalkInModal } from "../src/components/WalkInModal";
 import { DriverScreen } from "../src/screens/DriverScreen";
 import { LoginScreen } from "../src/screens/LoginScreen";
@@ -606,6 +607,149 @@ describe("AquaFlow Mobile UI Unit Tests", () => {
     expect(createCustomerSpy).toHaveBeenCalledTimes(5);
     expect(screen.getByText("Stops (5)")).toBeTruthy();
 
+    // 3. Reports tab displays Upload QR button for water dealer
+    await fireEvent.press(screen.getByText("Reports"));
+    expect(screen.getByText("📷 Upload QR")).toBeTruthy();
+
     unmount();
+  });
+
+  it("PaymentQrModal supports Cash Accepted (daily_cash & monthly_cash) and custom dealer QR", async () => {
+    const onConfirmPaid = jest.fn(async () => {});
+    const cust = {
+      id: "cust-m1",
+      tenantId: baseTenant.id,
+      name: "Meena Aunty",
+      phone: "9820955014",
+      address: "Flat 402, Skyview Tower",
+      landmark: "4th Floor",
+      photoUrl: "avatar:emerald",
+      billingType: "monthly" as const,
+      defaultQty: 1,
+      monthlyGallonsDue: 20,
+      emptyJarBalance: 1,
+    };
+    const tenantWithQr: Tenant = {
+      ...baseTenant,
+      qrImageUrl: "data:image/jpeg;base64,AAA",
+    };
+
+    await render(
+      <PaymentQrModal
+        visible
+        tenant={tenantWithQr}
+        customer={cust}
+        delivery={{
+          id: "del-m1",
+          tenantId: baseTenant.id,
+          customerId: cust.id,
+          driverId: driverUser.id,
+          deliveryDate: "2026-12-22",
+          isWalkin: false,
+          walkinSpot: null,
+          requestedQty: 1,
+          deliveredQty: 1,
+          emptyReturned: 1,
+          jarDeposit: 0,
+          status: "pending",
+        }}
+        paidToday={false}
+        onClose={jest.fn()}
+        onConfirmPaid={onConfirmPaid}
+      />
+    );
+
+    // Defaults to monthly bill (20 gal * 40 = 800); switch to Cash Accepted
+    await fireEvent.press(screen.getByText("💵 Cash Accepted"));
+    await fireEvent.press(screen.getByText("💵 Cash Received · ₹800"));
+
+    await waitFor(() => {
+      expect(onConfirmPaid).toHaveBeenCalledWith({
+        customerId: "cust-m1",
+        deliveryId: "del-m1",
+        mode: "monthly_cash",
+        amount: 800,
+      });
+    });
+
+    // Switch to Daily Pay while still in Cash Accepted
+    await fireEvent.press(screen.getByText("💧 Daily Pay"));
+    await fireEvent.press(screen.getByText("💵 Cash Received · ₹40"));
+
+    await waitFor(() => {
+      expect(onConfirmPaid).toHaveBeenCalledWith({
+        customerId: "cust-m1",
+        deliveryId: "del-m1",
+        mode: "daily_cash",
+        amount: 40,
+      });
+    });
+  });
+
+  it("DriverScreen accepts 1-tap Cash payment for the active stop", async () => {
+    const stopCard: DeliveryCard = {
+      delivery: {
+        id: "del-cash-1",
+        tenantId: baseTenant.id,
+        customerId: "cust-1",
+        driverId: driverUser.id,
+        deliveryDate: "2026-12-22",
+        isWalkin: false,
+        walkinSpot: null,
+        requestedQty: 2,
+        deliveredQty: 2,
+        emptyReturned: 2,
+        jarDeposit: 0,
+        status: "pending",
+      },
+      customer: {
+        id: "cust-1",
+        tenantId: baseTenant.id,
+        assignedDriverId: driverUser.id,
+        name: "Raju Bhai",
+        phone: "9820144120",
+        address: "House 14, Gandhi Nagar",
+        landmark: "Green Gate",
+        photoUrl: "avatar:sky",
+        billingType: "daily",
+        defaultQty: 2,
+        monthlyGallonsDue: 0,
+        emptyJarBalance: 2,
+      },
+      paidToday: false,
+    };
+
+    jest.spyOn(api, "getDriverRoute").mockResolvedValue({
+      tenant: baseTenant,
+      date: "2026-12-22",
+      driverArea: "Sector 1",
+      dailyTarget: 40,
+      gallonsDelivered: 0,
+      routePlannedGallons: 2,
+      vanStockRemaining: 45,
+      totalPaidToday: 0,
+      cards: [stopCard],
+    });
+    const paySpy = jest.spyOn(api, "recordPayment").mockResolvedValue({ payment: { id: "pay-1" } });
+
+    await render(<DriverScreen token="driver-token" />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Raju Bhai")).toBeTruthy();
+    });
+
+    await fireEvent.press(screen.getByText("💵 Cash"));
+
+    await waitFor(() => {
+      expect(paySpy).toHaveBeenCalledWith(
+        "driver-token",
+        expect.objectContaining({
+          customerId: "cust-1",
+          deliveryId: "del-cash-1",
+          mode: "daily_cash",
+          amount: 80,
+        })
+      );
+    });
   });
 });

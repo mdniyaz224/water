@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS tenants (
   name TEXT NOT NULL,
   city TEXT NOT NULL,
   upi_id TEXT NOT NULL,
+  qr_image_url TEXT,
   price_per_gallon INTEGER NOT NULL,
   jar_deposit_amount INTEGER NOT NULL,
   van_stock_default INTEGER NOT NULL,
@@ -124,6 +125,7 @@ export function createPostgresRepositories(connectionString: string): Repository
       await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS area TEXT`);
       await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_target INTEGER`);
       await pool.query(`ALTER TABLE customers ADD COLUMN IF NOT EXISTS assigned_driver_id TEXT`);
+      await pool.query(`ALTER TABLE tenants ADD COLUMN IF NOT EXISTS qr_image_url TEXT`);
     },
     async close() {
       await pool.end();

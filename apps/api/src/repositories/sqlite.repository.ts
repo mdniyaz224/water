@@ -28,6 +28,7 @@ const SQLITE_INIT_STATEMENTS = [
     name TEXT NOT NULL,
     city TEXT NOT NULL,
     upi_id TEXT NOT NULL,
+    qr_image_url TEXT,
     price_per_gallon INTEGER NOT NULL,
     jar_deposit_amount INTEGER NOT NULL,
     van_stock_default INTEGER NOT NULL,
@@ -136,6 +137,7 @@ export function createSqliteRepositories(
         `ALTER TABLE users ADD COLUMN area TEXT`,
         `ALTER TABLE users ADD COLUMN daily_target INTEGER`,
         `ALTER TABLE customers ADD COLUMN assigned_driver_id TEXT`,
+        `ALTER TABLE tenants ADD COLUMN qr_image_url TEXT`,
       ];
       for (const stmt of migrations) {
         try {

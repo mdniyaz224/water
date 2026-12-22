@@ -12,6 +12,7 @@
     "api:test": "npm --workspace=apps/api run test",
     "api:typecheck": "npm --workspace=apps/api run typecheck",
     "mobile:start": "npm --workspace=apps/mobile run start",
+    "mobile:tunnel": "npm --workspace=apps/mobile run start:tunnel",
     "mobile:web": "npm --workspace=apps/mobile run web",
     "mobile:test": "npm --workspace=apps/mobile run test",
     "mobile:test:browser": "npm --workspace=apps/mobile run test:browser",

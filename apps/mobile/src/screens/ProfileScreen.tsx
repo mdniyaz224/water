@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Alert,
   Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Switch,
@@ -11,6 +10,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { Pressable } from "../components/SoftPressable";
 import { api, flushOfflineQueue, getOfflineQueueCount } from "../services/api";
 import { COLORS } from "../theme/colors";
 import type { AuthUser, Tenant } from "../types/app";
@@ -137,7 +137,7 @@ export function ProfileScreen({
   }
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView style={styles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       {/* User Identity Card */}
       <View style={styles.profileCard}>
         <View style={styles.avatarCircle}>

@@ -5,12 +5,12 @@ import {
   Dimensions,
   Linking,
   Modal,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from "react-native";
+import { Pressable } from "../components/SoftPressable";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
   interpolate,
@@ -60,6 +60,7 @@ export function DriverScreen({ token }: Props) {
   const [walkInVisible, setWalkInVisible] = useState(false);
   const [historyVisible, setHistoryVisible] = useState(false);
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
+  const [cashBusy, setCashBusy] = useState(false);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -174,7 +175,7 @@ export function DriverScreen({ token }: Props) {
   function triggerButtonSwipe(direction: "left" | "right") {
     if (!topCard) return;
     const targetX = direction === "left" ? -SCREEN_WIDTH * 1.2 : SCREEN_WIDTH * 1.2;
-    translateX.value = withTiming(targetX, { duration: 190 }, (finished) => {
+    translateX.value = withTiming(targetX, { duration: 150 }, (finished) => {
       if (finished) runOnJS(commitSwipe)(direction);
     });
   }
@@ -263,23 +264,48 @@ export function DriverScreen({ token }: Props) {
     }
   }
 
+  async function handleQuickCash() {
+    if (!topCard?.customer || !tenant || topCard.paidToday || cashBusy) return;
+    const cust = topCard.customer;
+    const qty = topCard.delivery.deliveredQty;
+    const amount =
+      cust.billingType === "monthly"
+        ? Math.max(cust.monthlyGallonsDue, qty) * tenant.pricePerGallon
+        : qty * tenant.pricePerGallon;
+    const mode: PaymentMode = cust.billingType === "monthly" ? "monthly_cash" : "daily_cash";
+    setCashBusy(true);
+    try {
+      await handleConfirmPayment({
+        customerId: cust.id,
+        deliveryId: topCard.delivery.id,
+        mode,
+        amount,
+      });
+    } finally {
+      setCashBusy(false);
+    }
+  }
+
   const panGesture = Gesture.Pan()
+    .minDistance(14)
+    .activeOffsetX([-16, 16])
+    .failOffsetY([-14, 14])
     .onUpdate((e) => {
       translateX.value = e.translationX;
-      translateY.value = e.translationY * 0.15;
+      translateY.value = e.translationY * 0.12;
     })
     .onEnd((e) => {
       if (e.translationX < -SWIPE_THRESHOLD) {
-        translateX.value = withTiming(-SCREEN_WIDTH * 1.2, { duration: 180 }, (done) => {
+        translateX.value = withTiming(-SCREEN_WIDTH * 1.2, { duration: 150 }, (done) => {
           if (done) runOnJS(commitSwipe)("left");
         });
       } else if (e.translationX > SWIPE_THRESHOLD) {
-        translateX.value = withTiming(SCREEN_WIDTH * 1.2, { duration: 180 }, (done) => {
+        translateX.value = withTiming(SCREEN_WIDTH * 1.2, { duration: 150 }, (done) => {
           if (done) runOnJS(commitSwipe)("right");
         });
       } else {
-        translateX.value = withSpring(0);
-        translateY.value = withSpring(0);
+        translateX.value = withSpring(0, { damping: 18, stiffness: 180 });
+        translateY.value = withSpring(0, { damping: 18, stiffness: 180 });
       }
     });
 
@@ -291,6 +317,17 @@ export function DriverScreen({ token }: Props) {
         { translateY: translateY.value },
         { rotate: `${rotate}deg` },
       ],
+    };
+  });
+
+  const backCardAnimatedStyle = useAnimatedStyle(() => {
+    const dragProgress = Math.min(1, Math.abs(translateX.value) / 140);
+    return {
+      transform: [
+        { scale: 0.95 + dragProgress * 0.05 },
+        { translateY: 8 - dragProgress * 8 },
+      ],
+      opacity: 0.75 + dragProgress * 0.25,
     };
   });
 
@@ -497,9 +534,9 @@ export function DriverScreen({ token }: Props) {
 
               if (!isTop) {
                 return (
-                  <View key={cardItem.delivery.id} style={styles.cardWrapper} pointerEvents="none">
+                  <Animated.View key={cardItem.delivery.id} style={[styles.cardWrapper, backCardAnimatedStyle]} pointerEvents="none">
                     {cardContent}
-                  </View>
+                  </Animated.View>
                 );
               }
 
@@ -518,6 +555,24 @@ export function DriverScreen({ token }: Props) {
       <View style={styles.bottomBar}>
         <View style={styles.payWalkRow}>
           <Pressable
+            disabled={!topCard || topCard.paidToday || cashBusy}
+            onPress={handleQuickCash}
+            style={[
+              styles.cashActionBtn,
+              {
+                opacity: !topCard || topCard.paidToday || cashBusy ? 0.5 : 1,
+              },
+            ]}
+          >
+            {cashBusy ? (
+              <ActivityIndicator size="small" color={COLORS.white} />
+            ) : (
+              <Text style={styles.payActionText} numberOfLines={1}>
+                {topCard?.paidToday ? "✅ Paid" : `💵 Cash`}
+              </Text>
+            )}
+          </Pressable>
+          <Pressable
             disabled={!topCard}
             onPress={() => setQrVisible(true)}
             style={[
@@ -528,11 +583,11 @@ export function DriverScreen({ token }: Props) {
               },
             ]}
           >
-            <Text style={styles.payActionText}>
+            <Text style={styles.payActionText} numberOfLines={1}>
               {topCard
                 ? topCard.paidToday
-                  ? `✅ Paid ₹${price}`
-                  : `💳 Pay QR · ₹${price}`
+                  ? `✅ ₹${price}`
+                  : `💳 QR · ₹${price}`
                 : "💳 Pay QR"}
             </Text>
           </Pressable>
@@ -608,7 +663,7 @@ export function DriverScreen({ token }: Props) {
                 <Text style={styles.histCloseText}>✕</Text>
               </Pressable>
             </View>
-            <ScrollView contentContainerStyle={{ gap: 8, paddingBottom: 12 }}>
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 8, paddingBottom: 12 }}>
               {doneCards.length === 0 ? (
                 <Text style={styles.histEmpty}>No deliveries or walk-ins recorded yet today.</Text>
               ) : (
@@ -839,7 +894,15 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     gap: 8,
   },
-  payWalkRow: { flexDirection: "row", gap: 8 },
+  payWalkRow: { flexDirection: "row", gap: 6 },
+  cashActionBtn: {
+    backgroundColor: COLORS.emerald,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   payActionBtn: { flex: 1, paddingVertical: 10, borderRadius: 12, alignItems: "center", justifyContent: "center" },
   payActionText: { color: COLORS.white, fontSize: 13, fontWeight: "800" },
   walkInBtn: { backgroundColor: COLORS.amber, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 12, justifyContent: "center" },

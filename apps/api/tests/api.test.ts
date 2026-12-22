@@ -812,4 +812,102 @@ describe("AquaFlow Multi-Tenant SaaS API", () => {
       assert.equal(r2Body.cards.length, 2);
     }
   });
+
+  it("supports cash payments (daily_cash & monthly_cash) and dealer QR image upload/removal", async () => {
+    const app = await setupTestApp();
+    const owner = await login(app, "9820000001", "1111");
+    const driver = await login(app, "9820000002", "2222");
+
+    // 1. Water dealer uploads custom payment QR image
+    const qrDataUri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const uploadRes = await app.request("/api/v1/owner/settings", {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${owner.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ qrImageUrl: qrDataUri }),
+    });
+    assert.equal(uploadRes.status, 200);
+    const uploadBody = (await uploadRes.json()) as { tenant: { qrImageUrl: string | null } };
+    assert.equal(uploadBody.tenant.qrImageUrl, qrDataUri);
+
+    // Driver route receives uploaded QR image
+    const routeRes = await app.request("/api/v1/driver/route", {
+      headers: { authorization: `Bearer ${driver.token}` },
+    });
+    assert.equal(routeRes.status, 200);
+    const routeBody = (await routeRes.json()) as {
+      tenant: { qrImageUrl: string | null };
+      cards: Array<{ customer: { id: string; billingType: string } | null; delivery: { id: string } }>;
+    };
+    assert.equal(routeBody.tenant.qrImageUrl, qrDataUri);
+
+    // 2. Driver accepts daily_cash and monthly_cash payments
+    const dailyStop = routeBody.cards.find((c) => c.customer?.billingType === "daily")!;
+    const monthlyStop = routeBody.cards.find((c) => c.customer?.billingType === "monthly")!;
+
+    const dailyCashRes = await app.request("/api/v1/driver/payment", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${driver.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        customerId: dailyStop.customer!.id,
+        deliveryId: dailyStop.delivery.id,
+        mode: "daily_cash",
+        amount: 40,
+        clientTxId: "cash-1",
+      }),
+    });
+    assert.equal(dailyCashRes.status, 201);
+
+    const monthlyCashRes = await app.request("/api/v1/driver/payment", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${driver.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        customerId: monthlyStop.customer!.id,
+        deliveryId: monthlyStop.delivery.id,
+        mode: "monthly_cash",
+        amount: 1120,
+        clientTxId: "cash-2",
+      }),
+    });
+    assert.equal(monthlyCashRes.status, 201);
+
+    // Owner dashboard reflects cash totals (qrCollected stays 0, cashCollected = 1160) and cleared monthly due
+    const dashRes = await app.request("/api/v1/owner/dashboard", {
+      headers: { authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(dashRes.status, 200);
+    const dashBody = (await dashRes.json()) as {
+      kpis: { totalCollected: number; qrCollected: number };
+      driverStats: Array<{ driverId: string; cashCollected: number; qrCollected: number }>;
+      cards: Array<{ customer: { id: string; monthlyGallonsDue: number } | null }>;
+    };
+    assert.equal(dashBody.kpis.totalCollected, 1160);
+    assert.equal(dashBody.kpis.qrCollected, 0);
+    const drvStat = dashBody.driverStats.find((d) => d.driverId === driver.user.id)!;
+    assert.equal(drvStat.cashCollected, 1160);
+    assert.equal(drvStat.qrCollected, 0);
+    const updatedMonthlyCust = dashBody.cards.find((c) => c.customer?.id === monthlyStop.customer!.id);
+    assert.equal(updatedMonthlyCust?.customer?.monthlyGallonsDue, 0);
+
+    // 3. Water dealer can remove QR image to fall back to auto UPI QR
+    const clearRes = await app.request("/api/v1/owner/settings", {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${owner.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ qrImageUrl: null }),
+    });
+    assert.equal(clearRes.status, 200);
+    const clearBody = (await clearRes.json()) as { tenant: { qrImageUrl: string | null } };
+    assert.equal(clearBody.tenant.qrImageUrl, null);
+  });
 });

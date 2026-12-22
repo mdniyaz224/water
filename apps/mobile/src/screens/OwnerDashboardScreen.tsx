@@ -6,7 +6,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
-  Pressable,
+  Image,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -14,6 +14,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { Pressable } from "../components/SoftPressable";
 import { CustomerAvatar } from "../components/CustomerAvatar";
 import { PaymentQrModal } from "../components/PaymentQrModal";
 import { api } from "../services/api";
@@ -68,6 +69,7 @@ export function OwnerDashboardScreen({ token }: Props) {
   const [sDeposit, setSDeposit] = useState("");
   const [sStock, setSStock] = useState("");
   const [savingSettings, setSavingSettings] = useState(false);
+  const [uploadingQr, setUploadingQr] = useState(false);
 
   const [cName, setCName] = useState("");
   const [cPhone, setCPhone] = useState("");
@@ -80,12 +82,12 @@ export function OwnerDashboardScreen({ token }: Props) {
 
   const [qrCard, setQrCard] = useState<DeliveryCard | null>(null);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (opts?: { silent?: boolean }) => {
     try {
       const [d, r, dr] = await Promise.all([
-        api.getOwnerDashboard(token),
-        api.getOwnerReport(token, period),
-        api.getOwnerDrivers(token),
+        api.getOwnerDashboard(token, opts),
+        api.getOwnerReport(token, period, opts),
+        api.getOwnerDrivers(token, opts),
       ]);
       setDash(d);
       setReport(r);
@@ -95,7 +97,9 @@ export function OwnerDashboardScreen({ token }: Props) {
       setSDeposit(String(d.tenant.jarDepositAmount));
       setSStock(String(d.tenant.vanStockDefault));
     } catch (err) {
-      Alert.alert("Error", err instanceof Error ? err.message : "Failed to load dashboard");
+      if (!opts?.silent) {
+        Alert.alert("Error", err instanceof Error ? err.message : "Failed to load dashboard");
+      }
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -104,7 +108,7 @@ export function OwnerDashboardScreen({ token }: Props) {
 
   useEffect(() => {
     loadData();
-    const timer = setInterval(loadData, 15000);
+    const timer = setInterval(() => loadData({ silent: true }), 15000);
     return () => clearInterval(timer);
   }, [loadData]);
 
@@ -195,6 +199,55 @@ export function OwnerDashboardScreen({ token }: Props) {
       Alert.alert("Settings Error", err instanceof Error ? err.message : "Failed to save");
     } finally {
       setSavingSettings(false);
+    }
+  }
+
+  async function pickAgencyQr() {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert("Permission needed", "Allow gallery access to upload your payment QR image.");
+      return;
+    }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ["images"],
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.8,
+    });
+    if (result.canceled || !result.assets[0]) return;
+
+    setUploadingQr(true);
+    try {
+      const manipulated = await ImageManipulator.manipulateAsync(
+        result.assets[0].uri,
+        [{ resize: { width: 520 } }],
+        { compress: 0.72, format: ImageManipulator.SaveFormat.JPEG, base64: true }
+      );
+      if (!manipulated.base64) {
+        throw new Error("Could not read selected QR image");
+      }
+      await api.updateOwnerSettings(token, {
+        qrImageUrl: `data:image/jpeg;base64,${manipulated.base64}`,
+      });
+      await loadData();
+      Alert.alert("QR Uploaded", "Your custom payment QR code is now shown to customers.");
+    } catch (err) {
+      Alert.alert("QR Upload Failed", err instanceof Error ? err.message : "Could not upload QR");
+    } finally {
+      setUploadingQr(false);
+    }
+  }
+
+  async function clearAgencyQr() {
+    setUploadingQr(true);
+    try {
+      await api.updateOwnerSettings(token, { qrImageUrl: null });
+      await loadData();
+      Alert.alert("QR Removed", "Reverted to auto-generated UPI QR code.");
+    } catch (err) {
+      Alert.alert("Error", err instanceof Error ? err.message : "Could not remove QR");
+    } finally {
+      setUploadingQr(false);
     }
   }
 
@@ -331,6 +384,7 @@ export function OwnerDashboardScreen({ token }: Props) {
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -715,7 +769,10 @@ export function OwnerDashboardScreen({ token }: Props) {
                               • {s.customerName}
                             </Text>
                             <Text style={styles.salesAmt}>
-                              {s.qty} gal{s.amount > 0 ? ` · ₹${s.amount}` : ""}
+                              {s.qty} gal
+                              {s.amount > 0
+                                ? ` · ₹${s.amount}${s.paymentMode?.endsWith("_qr") ? " 📲" : s.paymentMode ? " 💵" : ""}`
+                                : ""}
                             </Text>
                           </View>
                         ))
@@ -944,7 +1001,7 @@ export function OwnerDashboardScreen({ token }: Props) {
                         )}
                         {!isWalkin && cust && (
                           <Pressable onPress={() => setQrCard(item)} style={styles.qrMiniBtn}>
-                            <Text style={styles.qrMiniText}>📲 QR</Text>
+                            <Text style={styles.qrMiniText}>💵 / 📲 Pay</Text>
                           </Pressable>
                         )}
                         {!isWalkin && item.delivery.status !== "pending" && (
@@ -1139,6 +1196,54 @@ export function OwnerDashboardScreen({ token }: Props) {
                   <TextInput value={sStock} onChangeText={setSStock} keyboardType="number-pad" style={styles.input} />
                 </View>
               </View>
+              <View style={styles.qrUploadBox}>
+                <Text style={styles.fieldLabel}>Payment QR Code Image (PhonePe / GPay / UPI)</Text>
+                <View style={styles.qrUploadRow}>
+                  {dash.tenant.qrImageUrl ? (
+                    <Image
+                      source={{ uri: dash.tenant.qrImageUrl }}
+                      style={styles.qrThumb}
+                      resizeMode="contain"
+                    />
+                  ) : (
+                    <View style={styles.qrThumbEmpty}>
+                      <Text style={{ fontSize: 18 }}>📲</Text>
+                    </View>
+                  )}
+                  <View style={{ flex: 1, gap: 6 }}>
+                    <Text style={styles.helperText}>
+                      {dash.tenant.qrImageUrl
+                        ? "Custom QR image is active for drivers & walk-ins."
+                        : "Using auto-generated UPI QR. Upload your own image anytime."}
+                    </Text>
+                    <View style={styles.rowGap}>
+                      <Pressable
+                        disabled={uploadingQr}
+                        onPress={pickAgencyQr}
+                        style={[styles.uploadBtn, uploadingQr && { opacity: 0.65 }]}
+                      >
+                        {uploadingQr ? (
+                          <ActivityIndicator size="small" color={COLORS.ocean} />
+                        ) : (
+                          <Text style={styles.uploadBtnText}>
+                            {dash.tenant.qrImageUrl ? "📷 Change QR" : "📷 Upload QR"}
+                          </Text>
+                        )}
+                      </Pressable>
+                      {dash.tenant.qrImageUrl && (
+                        <Pressable
+                          disabled={uploadingQr}
+                          onPress={clearAgencyQr}
+                          style={styles.clearQrBtn}
+                        >
+                          <Text style={styles.clearQrText}>✕ Remove</Text>
+                        </Pressable>
+                      )}
+                    </View>
+                  </View>
+                </View>
+              </View>
+
               <Pressable
                 disabled={savingSettings}
                 onPress={handleSaveSettings}
@@ -1350,6 +1455,40 @@ const styles = StyleSheet.create({
   photoPickerRow: { flexDirection: "row", alignItems: "center", gap: 10 },
   uploadBtn: { backgroundColor: COLORS.aquaSoft, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10 },
   uploadBtnText: { color: COLORS.ocean, fontSize: 12, fontWeight: "800" },
+  qrUploadBox: {
+    backgroundColor: COLORS.bg,
+    borderRadius: 12,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  qrUploadRow: { flexDirection: "row", alignItems: "center", gap: 10 },
+  qrThumb: {
+    width: 64,
+    height: 64,
+    borderRadius: 10,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  qrThumbEmpty: {
+    width: 64,
+    height: 64,
+    borderRadius: 10,
+    backgroundColor: COLORS.card,
+    borderWidth: 1,
+    borderStyle: "dashed",
+    borderColor: COLORS.border,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  clearQrBtn: {
+    backgroundColor: COLORS.crimsonSoft,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  clearQrText: { color: COLORS.crimson, fontSize: 12, fontWeight: "800" },
   planBtn: {
     flex: 1,
     paddingVertical: 9,

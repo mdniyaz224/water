@@ -6,6 +6,7 @@ export const tenantsTable = sqliteTable("tenants", {
   name: text("name").notNull(),
   city: text("city").notNull(),
   upiId: text("upi_id").notNull(),
+  qrImageUrl: text("qr_image_url"),
   pricePerGallon: integer("price_per_gallon").notNull(),
   jarDepositAmount: integer("jar_deposit_amount").notNull(),
   vanStockDefault: integer("van_stock_default").notNull(),

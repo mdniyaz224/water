@@ -304,7 +304,7 @@ export class WaterService {
       paidAt: new Date().toISOString(),
     });
 
-    if (params.mode === "monthly_qr") {
+    if (params.mode === "monthly_qr" || params.mode === "monthly_cash") {
       await this.repos.customers.update(params.tenantId, params.customerId, {
         monthlyGallonsDue: 0,
       });
@@ -605,6 +605,7 @@ export class WaterService {
       name: params.name,
       city: params.city,
       upiId: params.upiId,
+      qrImageUrl: null,
       pricePerGallon: params.pricePerGallon,
       jarDepositAmount: 100,
       vanStockDefault: 40,
@@ -815,6 +816,7 @@ export class WaterService {
       name?: string;
       city?: string;
       upiId?: string;
+      qrImageUrl?: string | null;
       pricePerGallon?: number;
       jarDepositAmount?: number;
       vanStockDefault?: number;

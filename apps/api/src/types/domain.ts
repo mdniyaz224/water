@@ -7,6 +7,7 @@ export type PaymentMode =
   | "daily_qr"
   | "monthly_qr"
   | "daily_cash"
+  | "monthly_cash"
   | "walkin_cash"
   | "walkin_qr";
 
@@ -16,6 +17,7 @@ export interface Tenant {
   name: string;
   city: string;
   upiId: string;
+  qrImageUrl?: string | null;
   pricePerGallon: number;
   jarDepositAmount: number;
   vanStockDefault: number;

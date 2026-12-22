@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Image, Modal, StyleSheet, Text, View } from "react-native";
+import { Pressable } from "./SoftPressable";
 import QRCode from "react-native-qrcode-svg";
 import { COLORS } from "../theme/colors";
 import type { Customer, Delivery, PaymentMode, Tenant } from "../types/app";
@@ -30,13 +31,15 @@ export function PaymentQrModal({
   onConfirmPaid,
 }: Props) {
   const [mode, setMode] = useState<"daily" | "monthly">("daily");
+  const [method, setMethod] = useState<"qr" | "cash">("qr");
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (customer) {
       setMode(customer.billingType === "monthly" ? "monthly" : "daily");
+      setMethod("qr");
     }
-  }, [customer?.id]);
+  }, [customer?.id, visible]);
 
   if (!customer) return null;
 
@@ -53,10 +56,18 @@ export function PaymentQrModal({
     if (!customer) return;
     setSubmitting(true);
     try {
+      const paymentMode: PaymentMode =
+        method === "cash"
+          ? mode === "daily"
+            ? "daily_cash"
+            : "monthly_cash"
+          : mode === "daily"
+            ? "daily_qr"
+            : "monthly_qr";
       await onConfirmPaid({
         customerId: customer.id,
         deliveryId: delivery?.id,
-        mode: mode === "daily" ? "daily_qr" : "monthly_qr",
+        mode: paymentMode,
         amount,
       });
     } finally {
@@ -125,6 +136,26 @@ export function PaymentQrModal({
               </Pressable>
             </View>
 
+            {/* Payment Method Toggle: QR vs Cash */}
+            <View style={styles.toggleWrap}>
+              <Pressable
+                onPress={() => setMethod("qr")}
+                style={[styles.toggleBtn, method === "qr" && styles.toggleActiveOcean]}
+              >
+                <Text style={[styles.toggleText, method === "qr" && styles.toggleTextActive]}>
+                  📲 Pay by QR
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setMethod("cash")}
+                style={[styles.toggleBtn, method === "cash" && styles.toggleActiveEmerald]}
+              >
+                <Text style={[styles.toggleText, method === "cash" && styles.toggleTextActive]}>
+                  💵 Cash Accepted
+                </Text>
+              </Pressable>
+            </View>
+
             {paidToday && (
               <View style={styles.paidBanner}>
                 <Text style={styles.paidBannerText}>
@@ -133,19 +164,42 @@ export function PaymentQrModal({
               </View>
             )}
 
-            {/* High Contrast QR Box */}
-            <View style={styles.qrBox}>
-              <Text style={styles.amount}>₹{amount}</Text>
-              <Text style={styles.subAmount}>
-                {mode === "daily"
-                  ? `Today: ${dailyQty} Gal × ₹${tenant.pricePerGallon}`
-                  : `Monthly: ${Math.max(customer.monthlyGallonsDue, dailyQty)} Gal × ₹${tenant.pricePerGallon}`}
-              </Text>
-              <View style={styles.qrFrame}>
-                <QRCode value={upiUri} size={156} color="#0F172A" backgroundColor="#FFFFFF" />
+            {/* High Contrast QR or Cash Box */}
+            {method === "qr" ? (
+              <View style={styles.qrBox}>
+                <Text style={styles.amount}>₹{amount}</Text>
+                <Text style={styles.subAmount}>
+                  {mode === "daily"
+                    ? `Today: ${dailyQty} Gal × ₹${tenant.pricePerGallon}`
+                    : `Monthly: ${Math.max(customer.monthlyGallonsDue, dailyQty)} Gal × ₹${tenant.pricePerGallon}`}
+                </Text>
+                <View style={styles.qrFrame}>
+                  {tenant.qrImageUrl ? (
+                    <Image
+                      source={{ uri: tenant.qrImageUrl }}
+                      style={styles.uploadedQr}
+                      resizeMode="contain"
+                    />
+                  ) : (
+                    <QRCode value={upiUri} size={156} color="#0F172A" backgroundColor="#FFFFFF" />
+                  )}
+                </View>
+                <Text style={styles.upiText}>UPI: {tenant.upiId}</Text>
               </View>
-              <Text style={styles.upiText}>UPI: {tenant.upiId}</Text>
-            </View>
+            ) : (
+              <View style={[styles.qrBox, styles.cashBox]}>
+                <Text style={styles.cashEmoji}>💵</Text>
+                <Text style={styles.amount}>₹{amount}</Text>
+                <Text style={styles.subAmount}>
+                  {mode === "daily"
+                    ? `Cash for Today (${dailyQty} Gal × ₹${tenant.pricePerGallon})`
+                    : `Cash for Monthly Bill (${Math.max(customer.monthlyGallonsDue, dailyQty)} Gal)`}
+                </Text>
+                <Text style={styles.cashHint}>
+                  Collect ₹{amount} cash directly from {customer.name}
+                </Text>
+              </View>
+            )}
 
             <View style={styles.footerBtns}>
               <Pressable
@@ -160,7 +214,11 @@ export function PaymentQrModal({
                   </View>
                 ) : (
                   <Text style={styles.confirmBtnText}>
-                    {paidToday ? "✅ Paid (Synced)" : `✓ Payment Received · ₹${amount}`}
+                    {paidToday
+                      ? "✅ Paid (Synced)"
+                      : method === "cash"
+                        ? `💵 Cash Received · ₹${amount}`
+                        : `✓ Payment Received · ₹${amount}`}
                   </Text>
                 )}
               </Pressable>
@@ -231,6 +289,7 @@ const styles = StyleSheet.create({
   toggleBtn: { flex: 1, paddingVertical: 8, borderRadius: 10, alignItems: "center" },
   toggleActiveOcean: { backgroundColor: COLORS.ocean },
   toggleActiveNavy: { backgroundColor: COLORS.navy },
+  toggleActiveEmerald: { backgroundColor: COLORS.emerald },
   toggleText: { fontSize: 12, fontWeight: "700", color: COLORS.muted },
   toggleTextActive: { color: COLORS.white },
   paidBanner: {
@@ -252,6 +311,10 @@ const styles = StyleSheet.create({
   amount: { fontSize: 28, fontWeight: "900", color: COLORS.navyDark },
   subAmount: { fontSize: 12, color: COLORS.muted, fontWeight: "600" },
   qrFrame: { padding: 8, backgroundColor: COLORS.white },
+  uploadedQr: { width: 164, height: 164, borderRadius: 10 },
+  cashBox: { borderColor: COLORS.emerald, backgroundColor: COLORS.emeraldSoft, paddingVertical: 18 },
+  cashEmoji: { fontSize: 34 },
+  cashHint: { fontSize: 12, fontWeight: "700", color: COLORS.emerald, marginTop: 4, textAlign: "center" },
   upiText: { fontSize: 11, color: COLORS.muted, fontFamily: "monospace" },
   footerBtns: { flexDirection: "row", gap: 8 },
   confirmBtn: {
