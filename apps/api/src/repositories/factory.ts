@@ -1,7 +1,4 @@
 import type { RepositoryBundle } from "./interfaces.js";
-import { createMemoryRepositories } from "./memory.repository.js";
-import { createPostgresRepositories } from "./postgres.repository.js";
-import { createSqliteRepositories } from "./sqlite.repository.js";
 
 export type DbDialect = "memory" | "sqlite" | "postgres";
 
@@ -13,19 +10,22 @@ export interface DbConfig {
 }
 
 /**
- * Creates a swappable repository bundle from environment/config.
- * Switching from SQLite/Turso to PostgreSQL requires zero changes in services or mobile app.
+ * Lazily imports and instantiates only the configured repository driver
+ * so unused DB engines (e.g. SQLite/libsql in Postgres prod) are not loaded.
  */
-export function createRepositories(config: DbConfig): RepositoryBundle {
+export async function createRepositories(config: DbConfig): Promise<RepositoryBundle> {
   if (config.dialect === "memory") {
+    const { createMemoryRepositories } = await import("./memory.repository.js");
     return createMemoryRepositories();
   }
   if (config.dialect === "postgres") {
     if (!config.postgresUrl) {
       throw new Error("DATABASE_URL is required when DB_DIALECT=postgres");
     }
+    const { createPostgresRepositories } = await import("./postgres.repository.js");
     return createPostgresRepositories(config.postgresUrl);
   }
+  const { createSqliteRepositories } = await import("./sqlite.repository.js");
   return createSqliteRepositories(
     config.sqliteUrl ?? "file:./data/aquaflow.db",
     config.tursoAuthToken

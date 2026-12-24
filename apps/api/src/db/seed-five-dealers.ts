@@ -128,7 +128,7 @@ const FIVE_DEALERS: DealerSeedSpec[] = [
 ];
 
 export async function seedFiveDealers() {
-  const repos = createRepositories({
+  const repos = await createRepositories({
     dialect: (process.env.DB_DIALECT as DbDialect) || "sqlite",
     sqliteUrl: process.env.SQLITE_URL || "file:./data/aquaflow.db",
     tursoAuthToken: process.env.TURSO_AUTH_TOKEN,

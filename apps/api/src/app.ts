@@ -10,20 +10,50 @@ import {
   requireRole,
   type AppVariables,
 } from "./middleware/auth.middleware.js";
+import { createRateLimiter, type RateLimitOptions } from "./middleware/rate-limit.middleware.js";
 import type { RepositoryBundle } from "./repositories/interfaces.js";
 import { todayDateStr, WaterService } from "./services/water.service.js";
 import { hashPin, signAuthToken, verifyPin } from "./utils/auth.js";
 
+const phoneSchema = z
+  .string()
+  .trim()
+  .transform((val) => val.replace(/[\s\-()+]/g, ""))
+  .pipe(
+    z.string().regex(/^\d{10,15}$/, "Enter a valid 10 to 15 digit mobile number")
+  );
+
+const pinSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{4,8}$/, "PIN must be 4 to 8 numeric digits");
+
+const upiSchema = z
+  .string()
+  .trim()
+  .max(80, "UPI ID must be at most 80 characters")
+  .regex(/^[\w.-]{2,}@[a-zA-Z0-9.-]{2,}$/, "Enter a valid UPI ID (e.g. name@upi)");
+
+function validationErrorPayload(error: z.ZodError) {
+  const firstIssue = error.issues[0];
+  const message = firstIssue?.message || "Invalid input fields";
+  return {
+    error: "VALIDATION_ERROR" as const,
+    message,
+    details: error.flatten(),
+  };
+}
+
 const loginSchema = z.object({
-  phone: z.string().min(6).max(20),
-  pin: z.string().min(4).max(8),
+  phone: phoneSchema,
+  pin: pinSchema,
 });
 
 const updateProfileSchema = z.object({
-  name: z.string().trim().min(1).max(80).optional(),
-  phone: z.string().trim().min(6).max(20).optional(),
+  name: z.string().trim().min(1, "Name is required").max(80).optional(),
+  phone: phoneSchema.optional(),
   area: z.string().trim().max(80).nullable().optional(),
-  pin: z.string().trim().min(4).max(8).optional(),
+  pin: pinSchema.optional(),
 });
 
 const swipeSchema = z.object({
@@ -56,10 +86,10 @@ const paymentSchema = z.object({
 });
 
 const createCustomerSchema = z.object({
-  name: z.string().min(1).max(80),
-  phone: z.string().min(4).max(20),
-  address: z.string().min(2).max(200),
-  landmark: z.string().max(120).optional().default(""),
+  name: z.string().trim().min(1, "Customer name is required").max(80),
+  phone: phoneSchema,
+  address: z.string().trim().min(2, "Address must be at least 2 characters").max(200),
+  landmark: z.string().trim().max(120).optional().default(""),
   photoUrl: z.string().optional().default("avatar:sky"),
   billingType: z.enum(["daily", "monthly"]).default("daily"),
   defaultQty: z.number().int().min(1).max(20).default(1),
@@ -67,22 +97,23 @@ const createCustomerSchema = z.object({
 });
 
 const createDriverSchema = z.object({
-  name: z.string().min(1).max(80),
-  phone: z.string().min(6).max(20),
-  pin: z.string().min(4).max(8),
-  area: z.string().max(80).nullable().optional(),
+  name: z.string().trim().min(1, "Driver name is required").max(80),
+  phone: phoneSchema,
+  pin: pinSchema,
+  area: z.string().trim().max(80).nullable().optional(),
   dailyTarget: z.number().int().min(1).max(1000).nullable().optional(),
 });
 
 const createTenantSchema = z.object({
-  name: z.string().min(2).max(80),
-  city: z.string().min(2).max(60),
-  upiId: z.string().min(3).max(80),
+  name: z.string().trim().min(2, "Agency name must be at least 2 characters").max(80),
+  city: z.string().trim().min(2, "City must be at least 2 characters").max(60),
+  upiId: upiSchema,
+  qrImageUrl: z.string().max(400_000).nullable().optional(),
   pricePerGallon: z.number().int().min(5).max(500).default(40),
   plan: z.enum(["starter", "growth", "pro"]).default("growth"),
-  ownerName: z.string().min(2).max(80),
-  ownerPhone: z.string().min(6).max(20),
-  ownerPin: z.string().min(4).max(8),
+  ownerName: z.string().trim().min(2, "Owner name must be at least 2 characters").max(80),
+  ownerPhone: phoneSchema,
+  ownerPin: pinSchema,
 });
 
 const updateTenantSubSchema = z.object({
@@ -98,10 +129,10 @@ const renewTenantSchema = z.object({
 });
 
 const updateCustomerSchema = z.object({
-  name: z.string().min(1).max(80).optional(),
-  phone: z.string().min(4).max(20).optional(),
-  address: z.string().min(2).max(200).optional(),
-  landmark: z.string().max(120).optional(),
+  name: z.string().trim().min(1, "Customer name is required").max(80).optional(),
+  phone: phoneSchema.optional(),
+  address: z.string().trim().min(2, "Address must be at least 2 characters").max(200).optional(),
+  landmark: z.string().trim().max(120).optional(),
   photoUrl: z.string().optional(),
   billingType: z.enum(["daily", "monthly"]).optional(),
   defaultQty: z.number().int().min(1).max(20).optional(),
@@ -110,7 +141,7 @@ const updateCustomerSchema = z.object({
 });
 
 const updateSettingsSchema = z.object({
-  upiId: z.string().min(3).max(80).optional(),
+  upiId: upiSchema.optional(),
   qrImageUrl: z.string().max(400_000).nullable().optional(),
   pricePerGallon: z.number().int().min(5).max(500).optional(),
   jarDepositAmount: z.number().int().min(0).max(2000).optional(),
@@ -118,18 +149,18 @@ const updateSettingsSchema = z.object({
 });
 
 const updateDriverSchema = z.object({
-  name: z.string().trim().min(1).max(80).optional(),
-  phone: z.string().trim().min(6).max(20).optional(),
-  pin: z.string().trim().min(4).max(8).optional(),
+  name: z.string().trim().min(1, "Driver name is required").max(80).optional(),
+  phone: phoneSchema.optional(),
+  pin: pinSchema.optional(),
   isActive: z.boolean().optional(),
   area: z.string().trim().max(80).nullable().optional(),
   dailyTarget: z.number().int().min(1).max(1000).nullable().optional(),
 });
 
 const updateSaasTenantSchema = z.object({
-  name: z.string().trim().min(2).max(80).optional(),
-  city: z.string().trim().min(2).max(60).optional(),
-  upiId: z.string().trim().min(3).max(80).optional(),
+  name: z.string().trim().min(2, "Agency name must be at least 2 characters").max(80).optional(),
+  city: z.string().trim().min(2, "City must be at least 2 characters").max(60).optional(),
+  upiId: upiSchema.optional(),
   qrImageUrl: z.string().max(400_000).nullable().optional(),
   pricePerGallon: z.number().int().min(5).max(500).optional(),
   jarDepositAmount: z.number().int().min(0).max(2000).optional(),
@@ -139,20 +170,47 @@ const updateSaasTenantSchema = z.object({
 });
 
 const updateSaasUserSchema = z.object({
-  name: z.string().trim().min(1).max(80).optional(),
-  phone: z.string().trim().min(6).max(20).optional(),
-  pin: z.string().trim().min(4).max(8).optional(),
+  name: z.string().trim().min(1, "Name is required").max(80).optional(),
+  phone: phoneSchema.optional(),
+  pin: pinSchema.optional(),
   area: z.string().trim().max(80).nullable().optional(),
   isActive: z.boolean().optional(),
 });
 
-export function createApp(repos: RepositoryBundle, jwtSecret: string) {
+export interface CreateAppOptions {
+  rateLimits?: {
+    login?: Partial<RateLimitOptions>;
+    api?: Partial<RateLimitOptions>;
+  };
+}
+
+export function createApp(
+  repos: RepositoryBundle,
+  jwtSecret: string,
+  options?: CreateAppOptions
+) {
   const app = new Hono<{ Variables: AppVariables }>();
   const service = new WaterService(repos);
   const authMiddleware = createAuthMiddleware(jwtSecret);
   const activeTenantMiddleware = requireActiveTenant(repos);
 
+  const apiLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 120,
+    prefix: "api",
+    ...options?.rateLimits?.api,
+  });
+
+  const loginLimiter = createRateLimiter({
+    windowMs: 15 * 60_000,
+    max: 30,
+    prefix: "login",
+    ...options?.rateLimits?.login,
+  });
+
   app.use("*", cors());
+  app.use("/api/v1/*", apiLimiter);
+  app.use("/api/v1/auth/login", loginLimiter);
 
   app.get("/health", (c) => {
     return c.json({ ok: true, dbDialect: repos.dialect });
@@ -185,7 +243,7 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
   app.post("/api/v1/auth/login", async (c) => {
     const body = loginSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!body.success) {
-      return c.json({ error: "VALIDATION_ERROR", details: body.error.flatten() }, 400);
+      return c.json(validationErrorPayload(body.error), 400);
     }
 
     const user = await repos.users.findByPhone(body.data.phone.trim());
@@ -223,7 +281,7 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
     const auth = c.get("auth");
     const parsed = updateProfileSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) {
-      return c.json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() }, 400);
+      return c.json(validationErrorPayload(parsed.error), 400);
     }
 
     const current = await repos.users.findById(auth.sub);
@@ -285,7 +343,9 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
   app.get("/api/v1/driver/route", async (c) => {
     const auth = c.get("auth");
     const date = c.req.query("date") || todayDateStr();
-    const result = await service.ensureDailyRoute(auth.tenantId!, auth.sub, date);
+    const result = await service.ensureDailyRoute(auth.tenantId!, auth.sub, date, {
+      preloadedTenant: c.get("tenant"),
+    });
     return c.json(result);
   });
 
@@ -293,7 +353,7 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
     const auth = c.get("auth");
     const parsed = swipeSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) {
-      return c.json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() }, 400);
+      return c.json(validationErrorPayload(parsed.error), 400);
     }
     const delivery = await service.swipeDelivery({
       tenantId: auth.tenantId!,
@@ -307,7 +367,7 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
     const auth = c.get("auth");
     const parsed = rollbackSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) {
-      return c.json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() }, 400);
+      return c.json(validationErrorPayload(parsed.error), 400);
     }
     const res = await service.rollbackDelivery(auth.tenantId!, parsed.data.deliveryId);
     return c.json(res);
@@ -317,7 +377,7 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
     const auth = c.get("auth");
     const parsed = walkinSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) {
-      return c.json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() }, 400);
+      return c.json(validationErrorPayload(parsed.error), 400);
     }
     const res = await service.createWalkInSale({
       tenantId: auth.tenantId!,
@@ -336,7 +396,7 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
     const auth = c.get("auth");
     const parsed = paymentSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) {
-      return c.json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() }, 400);
+      return c.json(validationErrorPayload(parsed.error), 400);
     }
     const payment = await service.recordPayment({
       tenantId: auth.tenantId!,
@@ -352,7 +412,7 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
   app.get("/api/v1/owner/dashboard", async (c) => {
     const auth = c.get("auth");
     const date = c.req.query("date") || todayDateStr();
-    const data = await service.getOwnerDashboard(auth.tenantId!, auth.sub, date);
+    const data = await service.getOwnerDashboard(auth.tenantId!, auth.sub, date, c.get("tenant"));
     return c.json(data);
   });
 
@@ -362,7 +422,7 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
     const period =
       periodParam === "weekly" || periodParam === "monthly" ? periodParam : "daily";
     const date = c.req.query("date") || todayDateStr();
-    const report = await service.getOwnerReport(auth.tenantId!, period, date);
+    const report = await service.getOwnerReport(auth.tenantId!, period, date, c.get("tenant"));
     return c.json(report);
   });
 
@@ -370,7 +430,7 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
     const auth = c.get("auth");
     const parsed = createCustomerSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) {
-      return c.json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() }, 400);
+      return c.json(validationErrorPayload(parsed.error), 400);
     }
     if (parsed.data.assignedDriverId) {
       const assignedUser = await repos.users.findById(parsed.data.assignedDriverId);
@@ -404,7 +464,7 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
     const customerId = c.req.param("id");
     const parsed = updateCustomerSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) {
-      return c.json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() }, 400);
+      return c.json(validationErrorPayload(parsed.error), 400);
     }
     if (parsed.data.assignedDriverId) {
       const assignedUser = await repos.users.findById(parsed.data.assignedDriverId);
@@ -423,7 +483,7 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
     const auth = c.get("auth");
     const parsed = updateSettingsSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) {
-      return c.json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() }, 400);
+      return c.json(validationErrorPayload(parsed.error), 400);
     }
     const updated = await repos.tenants.update(auth.tenantId!, parsed.data);
     if (!updated) {
@@ -442,7 +502,7 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
     const auth = c.get("auth");
     const parsed = createDriverSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) {
-      return c.json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() }, 400);
+      return c.json(validationErrorPayload(parsed.error), 400);
     }
     const existing = await repos.users.findByPhone(parsed.data.phone.trim());
     if (existing) {
@@ -482,7 +542,7 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
     const driverId = c.req.param("id");
     const parsed = updateDriverSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) {
-      return c.json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() }, 400);
+      return c.json(validationErrorPayload(parsed.error), 400);
     }
     const res = await service.updateOwnerDriver(auth.tenantId!, driverId, parsed.data);
     if (!res.ok) {
@@ -505,7 +565,7 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
   app.post("/api/v1/saas/tenants", async (c) => {
     const parsed = createTenantSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) {
-      return c.json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() }, 400);
+      return c.json(validationErrorPayload(parsed.error), 400);
     }
     const existingPhone = await repos.users.findByPhone(parsed.data.ownerPhone.trim());
     if (existingPhone) {
@@ -528,7 +588,7 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
     const id = c.req.param("id");
     const parsed = updateSaasTenantSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) {
-      return c.json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() }, 400);
+      return c.json(validationErrorPayload(parsed.error), 400);
     }
     const updated = await service.updateSaasTenant(id, parsed.data);
     if (!updated) {
@@ -541,7 +601,7 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
     const id = c.req.param("id");
     const parsed = updateSaasUserSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) {
-      return c.json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() }, 400);
+      return c.json(validationErrorPayload(parsed.error), 400);
     }
     const res = await service.updateSaasUser(id, parsed.data);
     if (!res.ok) {
@@ -557,7 +617,7 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
     const id = c.req.param("id");
     const parsed = updateTenantSubSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) {
-      return c.json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() }, 400);
+      return c.json(validationErrorPayload(parsed.error), 400);
     }
     const updated = await service.updateTenantSubscription(id, parsed.data);
     if (!updated) {
@@ -570,13 +630,34 @@ export function createApp(repos: RepositoryBundle, jwtSecret: string) {
     const id = c.req.param("id");
     const parsed = renewTenantSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) {
-      return c.json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() }, 400);
+      return c.json(validationErrorPayload(parsed.error), 400);
     }
     const res = await service.renewTenantSubscription({ tenantId: id, ...parsed.data });
     if (!res) {
       return c.json({ error: "NOT_FOUND", message: "Tenant not found" }, 404);
     }
     return c.json(res);
+  });
+
+  app.delete("/api/v1/saas/tenants/:id", async (c) => {
+    const id = c.req.param("id");
+    const deleted = await service.deleteSaasTenant(id);
+    if (!deleted) {
+      return c.json({ error: "NOT_FOUND", message: "Tenant not found" }, 404);
+    }
+    return c.json({ ok: true, deletedTenantId: id });
+  });
+
+  app.delete("/api/v1/saas/users/:id", async (c) => {
+    const id = c.req.param("id");
+    const res = await service.deleteSaasUser(id);
+    if (!res.ok) {
+      if (res.code === "FORBIDDEN") {
+        return c.json({ error: "FORBIDDEN", message: "Cannot delete a superadmin account" }, 403);
+      }
+      return c.json({ error: "NOT_FOUND", message: "User not found" }, 404);
+    }
+    return c.json({ ok: true, deletedUserId: id });
   });
 
   return app;

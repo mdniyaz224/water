@@ -16,7 +16,7 @@ const JWT_SECRET =
 const DB_DIALECT = (process.env.DB_DIALECT as DbDialect) || "sqlite";
 
 async function main() {
-  const repos = createRepositories({
+  const repos = await createRepositories({
     dialect: DB_DIALECT,
     sqliteUrl: process.env.SQLITE_URL || "file:./data/aquaflow.db",
     tursoAuthToken: process.env.TURSO_AUTH_TOKEN,

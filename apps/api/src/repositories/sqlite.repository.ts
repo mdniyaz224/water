@@ -138,6 +138,10 @@ export function createSqliteRepositories(
         `ALTER TABLE users ADD COLUMN daily_target INTEGER`,
         `ALTER TABLE customers ADD COLUMN assigned_driver_id TEXT`,
         `ALTER TABLE tenants ADD COLUMN qr_image_url TEXT`,
+        `CREATE INDEX IF NOT EXISTS idx_users_tenant ON users (tenant_id)`,
+        `CREATE INDEX IF NOT EXISTS idx_deliveries_client_tx ON deliveries (tenant_id, client_tx_id)`,
+        `CREATE INDEX IF NOT EXISTS idx_payments_client_tx ON payments (tenant_id, client_tx_id)`,
+        `CREATE INDEX IF NOT EXISTS idx_saas_sub_tenant ON saas_subscriptions (tenant_id)`,
       ];
       for (const stmt of migrations) {
         try {
@@ -178,6 +182,22 @@ export function createSqliteRepositories(
         await db.update(tenantsTable).set(patch).where(eq(tenantsTable.id, id));
         return this.findById(id);
       },
+      async deleteCascade(id) {
+        const existing = await this.findById(id);
+        if (!existing) return false;
+        await client.batch(
+          [
+            { sql: "DELETE FROM deliveries WHERE tenant_id = ?", args: [id] },
+            { sql: "DELETE FROM payments WHERE tenant_id = ?", args: [id] },
+            { sql: "DELETE FROM saas_subscriptions WHERE tenant_id = ?", args: [id] },
+            { sql: "DELETE FROM customers WHERE tenant_id = ?", args: [id] },
+            { sql: "DELETE FROM users WHERE tenant_id = ?", args: [id] },
+            { sql: "DELETE FROM tenants WHERE id = ?", args: [id] },
+          ],
+          "write"
+        );
+        return true;
+      },
     },
 
     users: {
@@ -195,6 +215,10 @@ export function createSqliteRepositories(
         const rows = await db.select().from(usersTable).where(eq(usersTable.tenantId, tenantId));
         return rows.map((r) => ({ ...r, role: r.role as UserRole }));
       },
+      async findAll() {
+        const rows = await db.select().from(usersTable);
+        return rows.map((r) => ({ ...r, role: r.role as UserRole }));
+      },
       async create(user) {
         await db.insert(usersTable).values(user);
         return user;
@@ -202,6 +226,21 @@ export function createSqliteRepositories(
       async update(id, patch) {
         await db.update(usersTable).set(patch).where(eq(usersTable.id, id));
         return this.findById(id);
+      },
+      async deleteById(id) {
+        const existing = await this.findById(id);
+        if (!existing) return false;
+        await client.batch(
+          [
+            {
+              sql: "UPDATE customers SET assigned_driver_id = NULL WHERE assigned_driver_id = ?",
+              args: [id],
+            },
+            { sql: "DELETE FROM users WHERE id = ?", args: [id] },
+          ],
+          "write"
+        );
+        return true;
       },
     },
 
@@ -212,6 +251,13 @@ export function createSqliteRepositories(
           .from(customersTable)
           .where(and(eq(customersTable.tenantId, tenantId), eq(customersTable.isActive, true)))
           .orderBy(asc(customersTable.sortOrder));
+        return rows.map((r) => ({ ...r, billingType: r.billingType as BillingType }));
+      },
+      async findAllActive() {
+        const rows = await db
+          .select()
+          .from(customersTable)
+          .where(eq(customersTable.isActive, true));
         return rows.map((r) => ({ ...r, billingType: r.billingType as BillingType }));
       },
       async findById(tenantId, id) {
@@ -241,6 +287,13 @@ export function createSqliteRepositories(
           .select()
           .from(deliveriesTable)
           .where(and(eq(deliveriesTable.tenantId, tenantId), eq(deliveriesTable.deliveryDate, date)));
+        return rows.map((r) => ({ ...r, status: r.status as DeliveryStatus }));
+      },
+      async findByDate(date) {
+        const rows = await db
+          .select()
+          .from(deliveriesTable)
+          .where(eq(deliveriesTable.deliveryDate, date));
         return rows.map((r) => ({ ...r, status: r.status as DeliveryStatus }));
       },
       async findByTenantBetweenDates(tenantId, startDate, endDate) {
@@ -277,6 +330,11 @@ export function createSqliteRepositories(
       async create(delivery) {
         await db.insert(deliveriesTable).values(delivery);
         return delivery;
+      },
+      async createMany(deliveries) {
+        if (deliveries.length === 0) return [];
+        await db.insert(deliveriesTable).values(deliveries);
+        return deliveries;
       },
       async update(tenantId, id, patch) {
         await db

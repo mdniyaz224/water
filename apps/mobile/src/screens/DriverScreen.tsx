@@ -1,5 +1,4 @@
-import * as Speech from "expo-speech";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Dimensions,
@@ -22,16 +21,23 @@ import Animated, {
 } from "react-native-reanimated";
 import { BottleVisuals } from "../components/BottleVisuals";
 import { CustomerAvatar } from "../components/CustomerAvatar";
-import { PaymentQrModal } from "../components/PaymentQrModal";
-import { WalkInModal } from "../components/WalkInModal";
+
+const PaymentQrModal = lazy(() =>
+  import("../components/PaymentQrModal").then((m) => ({ default: m.PaymentQrModal }))
+);
+const WalkInModal = lazy(() =>
+  import("../components/WalkInModal").then((m) => ({ default: m.WalkInModal }))
+);
 import {
   api,
   enqueueOfflineMutation,
   flushOfflineQueue,
   getOfflineQueueCount,
+  readScreenCache,
+  writeScreenCache,
 } from "../services/api";
 import { COLORS } from "../theme/colors";
-import type { DeliveryCard, PaymentMode, Tenant } from "../types/app";
+import type { DeliveryCard, DriverRouteResponse, PaymentMode, Tenant } from "../types/app";
 
 const SCREEN_WIDTH = Dimensions.get("window").width;
 const SWIPE_THRESHOLD = 95;
@@ -67,29 +73,56 @@ export function DriverScreen({ token }: Props) {
   const translateX = useSharedValue(0);
   const translateY = useSharedValue(0);
 
+  const cacheKey = `driver_route_${token.slice(-12)}`;
+  const hasDataRef = React.useRef(false);
+
+  const applyRouteData = useCallback((data: DriverRouteResponse) => {
+    hasDataRef.current = true;
+    setTenant(data.tenant);
+    setCards(data.cards);
+    setPaidToday(data.totalPaidToday);
+    setRoutePlannedGallons(data.routePlannedGallons ?? 0);
+    setGallonsDelivered(data.gallonsDelivered ?? 0);
+    setVanStockRemaining(data.vanStockRemaining);
+    setErrorMsg(null);
+  }, []);
+
   const loadRoute = useCallback(async () => {
     try {
-      await flushOfflineQueue(token);
-      setPendingSyncCount(await getOfflineQueueCount());
-      const data = await api.getDriverRoute(token);
-      setTenant(data.tenant);
-      setCards(data.cards);
-      setPaidToday(data.totalPaidToday);
-      setRoutePlannedGallons(data.routePlannedGallons ?? 0);
-      setGallonsDelivered(data.gallonsDelivered ?? 0);
-      setVanStockRemaining(data.vanStockRemaining);
-      setErrorMsg(null);
+      const queueCount = await getOfflineQueueCount();
+      if (queueCount > 0) {
+        await flushOfflineQueue(token);
+      }
+      const [data, remainingCount] = await Promise.all([
+        api.getDriverRoute(token),
+        queueCount > 0 ? getOfflineQueueCount() : Promise.resolve(0),
+      ]);
+      setPendingSyncCount(remainingCount);
+      applyRouteData(data);
+      writeScreenCache(cacheKey, data);
     } catch (err) {
       setPendingSyncCount(await getOfflineQueueCount());
-      setErrorMsg(err instanceof Error ? err.message : "Failed to load route");
+      if (!hasDataRef.current) {
+        setErrorMsg(err instanceof Error ? err.message : "Failed to load route");
+      }
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, [token, cacheKey, applyRouteData]);
 
   useEffect(() => {
+    let active = true;
+    readScreenCache<DriverRouteResponse>(cacheKey).then((cached) => {
+      if (active && cached) {
+        applyRouteData(cached);
+        setLoading(false);
+      }
+    });
     loadRoute();
-  }, [loadRoute]);
+    return () => {
+      active = false;
+    };
+  }, [cacheKey]);
 
   const pendingCards = cards.filter((c) => c.delivery.status === "pending");
   const doneCards = cards.filter((c) => c.delivery.status !== "pending");
@@ -443,11 +476,12 @@ export function DriverScreen({ token }: Props) {
 
                       <View style={styles.circleActions}>
                         <Pressable
-                          onPress={() =>
+                          onPress={async () => {
+                            const Speech = await import("expo-speech");
                             Speech.speak(
                               `${cust.name}. ${cardItem.delivery.deliveredQty} water gallons. ${cust.address}. ${cust.landmark}`
-                            )
-                          }
+                            );
+                          }}
                           style={[styles.circleBtn, { backgroundColor: COLORS.ocean }]}
                         >
                           <Text style={styles.circleEmoji}>🔊</Text>
@@ -631,22 +665,30 @@ export function DriverScreen({ token }: Props) {
         )}
       </View>
 
-      <PaymentQrModal
-        visible={qrVisible}
-        tenant={tenant}
-        customer={topCard?.customer ?? null}
-        delivery={topCard?.delivery ?? null}
-        paidToday={Boolean(topCard?.paidToday)}
-        onClose={() => setQrVisible(false)}
-        onConfirmPaid={handleConfirmPayment}
-      />
+      {qrVisible && (
+        <Suspense fallback={null}>
+          <PaymentQrModal
+            visible={qrVisible}
+            tenant={tenant}
+            customer={topCard?.customer ?? null}
+            delivery={topCard?.delivery ?? null}
+            paidToday={Boolean(topCard?.paidToday)}
+            onClose={() => setQrVisible(false)}
+            onConfirmPaid={handleConfirmPayment}
+          />
+        </Suspense>
+      )}
 
-      <WalkInModal
-        visible={walkInVisible}
-        tenant={tenant}
-        onClose={() => setWalkInVisible(false)}
-        onComplete={handleWalkInComplete}
-      />
+      {walkInVisible && (
+        <Suspense fallback={null}>
+          <WalkInModal
+            visible={walkInVisible}
+            tenant={tenant}
+            onClose={() => setWalkInVisible(false)}
+            onComplete={handleWalkInComplete}
+          />
+        </Suspense>
+      )}
 
       {/* Completed Stops & Walk-In History Modal (Undo any item) */}
       <Modal

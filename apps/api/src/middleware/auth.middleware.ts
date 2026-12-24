@@ -1,10 +1,11 @@
 import type { MiddlewareHandler } from "hono";
 import type { RepositoryBundle } from "../repositories/interfaces.js";
-import type { AuthTokenPayload, UserRole } from "../types/domain.js";
+import type { AuthTokenPayload, Tenant, UserRole } from "../types/domain.js";
 import { verifyAuthToken } from "../utils/auth.js";
 
 export interface AppVariables {
   auth: AuthTokenPayload;
+  tenant?: Tenant;
 }
 
 export function createAuthMiddleware(secret: string): MiddlewareHandler<{ Variables: AppVariables }> {
@@ -57,6 +58,7 @@ export function requireActiveTenant(
         403
       );
     }
+    c.set("tenant", tenant);
     return next();
   };
 }

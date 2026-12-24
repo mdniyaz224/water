@@ -7,6 +7,7 @@ import type {
   PaymentMode,
   PlanTier,
   SubStatus,
+  Tenant,
 } from "../types/domain.js";
 import { hashPin } from "../utils/auth.js";
 
@@ -32,13 +33,23 @@ export class WaterService {
     tenantId: string,
     callerId: string,
     date: string,
-    options: { scopeToDriver?: boolean } = {}
+    options: { scopeToDriver?: boolean; preloadedTenant?: Tenant } = {}
+  ) {
+    const { route } = await this.buildDailyRoute(tenantId, callerId, date, options);
+    return route;
+  }
+
+  private async buildDailyRoute(
+    tenantId: string,
+    callerId: string,
+    date: string,
+    options: { scopeToDriver?: boolean; preloadedTenant?: Tenant } = {}
   ) {
     const [customers, existingDeliveries, payments, tenant, users] = await Promise.all([
       this.repos.customers.findByTenant(tenantId),
       this.repos.deliveries.findByTenantAndDate(tenantId, date),
       this.repos.payments.findByTenantAndDate(tenantId, date),
-      this.repos.tenants.findById(tenantId),
+      options.preloadedTenant ? Promise.resolve(options.preloadedTenant) : this.repos.tenants.findById(tenantId),
       this.repos.users.findByTenant(tenantId),
     ]);
 
@@ -56,10 +67,13 @@ export class WaterService {
     }
 
     const now = new Date().toISOString();
+    const toCreate: Delivery[] = [];
+    const reassignPromises: Promise<void>[] = [];
+
     for (const c of customers) {
       const existing = byCustomer.get(c.id);
       if (!existing) {
-        const created = await this.repos.deliveries.create({
+        toCreate.push({
           id: crypto.randomUUID(),
           tenantId,
           customerId: c.id,
@@ -76,17 +90,30 @@ export class WaterService {
           swipedAt: null,
           createdAt: now,
         });
-        existingDeliveries.push(created);
       } else if (
         existing.status === "pending" &&
         c.assignedDriverId &&
         existing.driverId !== c.assignedDriverId
       ) {
-        const reassigned = await this.repos.deliveries.update(tenantId, existing.id, {
-          driverId: c.assignedDriverId,
-        });
-        if (reassigned) existing.driverId = reassigned.driverId;
+        reassignPromises.push(
+          this.repos.deliveries
+            .update(tenantId, existing.id, { driverId: c.assignedDriverId })
+            .then((reassigned) => {
+              if (reassigned) existing.driverId = reassigned.driverId;
+            })
+        );
       }
+    }
+
+    if (toCreate.length > 0 || reassignPromises.length > 0) {
+      await Promise.all([
+        toCreate.length > 0
+          ? this.repos.deliveries.createMany(toCreate).then((created) => {
+              existingDeliveries.push(...created);
+            })
+          : Promise.resolve(),
+        ...reassignPromises,
+      ]);
     }
 
     const customerMap = new Map<string, Customer>(customers.map((c) => [c.id, c]));
@@ -131,15 +158,20 @@ export class WaterService {
     ).reduce((sum, p) => sum + p.amount, 0);
 
     return {
-      tenant,
-      date,
-      driverArea: caller?.area ?? null,
-      dailyTarget,
-      gallonsDelivered,
-      routePlannedGallons,
-      vanStockRemaining: Math.max(0, dailyTarget - gallonsDelivered),
-      totalPaidToday,
-      cards,
+      route: {
+        tenant,
+        date,
+        driverArea: caller?.area ?? null,
+        dailyTarget,
+        gallonsDelivered,
+        routePlannedGallons,
+        vanStockRemaining: Math.max(0, dailyTarget - gallonsDelivered),
+        totalPaidToday,
+        cards,
+      },
+      payments,
+      users,
+      customers,
     };
   }
 
@@ -313,13 +345,11 @@ export class WaterService {
     return payment;
   }
 
-  async getOwnerDashboard(tenantId: string, ownerId: string, date: string) {
-    const route = await this.ensureDailyRoute(tenantId, ownerId, date, { scopeToDriver: false });
-    const [payments, users, customers] = await Promise.all([
-      this.repos.payments.findByTenantAndDate(tenantId, date),
-      this.repos.users.findByTenant(tenantId),
-      this.repos.customers.findByTenant(tenantId),
-    ]);
+  async getOwnerDashboard(tenantId: string, ownerId: string, date: string, preloadedTenant?: Tenant) {
+    const { route, payments, users, customers } = await this.buildDailyRoute(tenantId, ownerId, date, {
+      scopeToDriver: false,
+      preloadedTenant,
+    });
 
     const delivered = route.cards.filter((c) => c.delivery.status === "delivered");
     const pending = route.cards.filter((c) => c.delivery.status === "pending");
@@ -450,7 +480,12 @@ export class WaterService {
     };
   }
 
-  async getOwnerReport(tenantId: string, period: "daily" | "weekly" | "monthly", date: string) {
+  async getOwnerReport(
+    tenantId: string,
+    period: "daily" | "weekly" | "monthly",
+    date: string,
+    preloadedTenant?: Tenant
+  ) {
     const daysBack = period === "daily" ? 0 : period === "weekly" ? 6 : 29;
     const startDate = addDaysStr(date, -daysBack);
     const [deliveries, payments, customers, tenant, users] = await Promise.all([
@@ -461,7 +496,7 @@ export class WaterService {
         `${date}T23:59:59.999Z`
       ),
       this.repos.customers.findByTenant(tenantId),
-      this.repos.tenants.findById(tenantId),
+      preloadedTenant ? Promise.resolve(preloadedTenant) : this.repos.tenants.findById(tenantId),
       this.repos.users.findByTenant(tenantId),
     ]);
 
@@ -536,35 +571,51 @@ export class WaterService {
   }
 
   async getSaasOverview() {
-    const tenants = await this.repos.tenants.findAll();
     const today = todayDateStr();
+    const [tenants, allUsers, todayDeliveries, allCustomers] = await Promise.all([
+      this.repos.tenants.findAll(),
+      this.repos.users.findAll(),
+      this.repos.deliveries.findByDate(today),
+      this.repos.customers.findAllActive(),
+    ]);
+
+    const driverCountByTenant = new Map<string, number>();
+    for (const u of allUsers) {
+      if (u.tenantId && u.role === "driver" && u.isActive) {
+        driverCountByTenant.set(u.tenantId, (driverCountByTenant.get(u.tenantId) ?? 0) + 1);
+      }
+    }
+
+    const customerCountByTenant = new Map<string, number>();
+    for (const c of allCustomers) {
+      customerCountByTenant.set(c.tenantId, (customerCountByTenant.get(c.tenantId) ?? 0) + 1);
+    }
+
+    const gallonsByTenant = new Map<string, number>();
+    for (const d of todayDeliveries) {
+      if (d.status === "delivered") {
+        gallonsByTenant.set(d.tenantId, (gallonsByTenant.get(d.tenantId) ?? 0) + d.deliveredQty);
+      }
+    }
 
     let totalGallonsToday = 0;
     let totalDriverSeats = 0;
 
-    const tenantSummaries = await Promise.all(
-      tenants.map(async (t) => {
-        const [users, deliveries, customers] = await Promise.all([
-          this.repos.users.findByTenant(t.id),
-          this.repos.deliveries.findByTenantAndDate(t.id, today),
-          this.repos.customers.findByTenant(t.id),
-        ]);
-        const drivers = users.filter((u) => u.role === "driver" && u.isActive).length;
-        const gallonsToday = deliveries
-          .filter((d) => d.status === "delivered")
-          .reduce((s, d) => s + d.deliveredQty, 0);
+    const tenantSummaries = tenants.map((t) => {
+      const drivers = driverCountByTenant.get(t.id) ?? 0;
+      const customers = customerCountByTenant.get(t.id) ?? 0;
+      const gallonsToday = gallonsByTenant.get(t.id) ?? 0;
 
-        if (t.subStatus !== "suspended") totalDriverSeats += drivers;
-        totalGallonsToday += gallonsToday;
+      if (t.subStatus !== "suspended") totalDriverSeats += drivers;
+      totalGallonsToday += gallonsToday;
 
-        return {
-          ...t,
-          driversCount: drivers,
-          customersCount: customers.length,
-          gallonsToday,
-        };
-      })
-    );
+      return {
+        ...t,
+        driversCount: drivers,
+        customersCount: customers,
+        gallonsToday,
+      };
+    });
 
     const activeCount = tenants.filter((t) => t.subStatus === "active").length;
     const trialCount = tenants.filter((t) => t.subStatus === "trial").length;
@@ -587,6 +638,7 @@ export class WaterService {
     name: string;
     city: string;
     upiId: string;
+    qrImageUrl?: string | null;
     pricePerGallon: number;
     plan: PlanTier;
     ownerName: string;
@@ -605,7 +657,7 @@ export class WaterService {
       name: params.name,
       city: params.city,
       upiId: params.upiId,
-      qrImageUrl: null,
+      qrImageUrl: params.qrImageUrl ?? null,
       pricePerGallon: params.pricePerGallon,
       jarDepositAmount: 100,
       vanStockDefault: 40,
@@ -843,5 +895,24 @@ export class WaterService {
       return { ok: false as const, code: "NOT_FOUND" as const };
     }
     return this.updateUserAccount(userId, patch);
+  }
+
+  async deleteSaasTenant(tenantId: string): Promise<boolean> {
+    return this.repos.tenants.deleteCascade(tenantId);
+  }
+
+  async deleteSaasUser(userId: string) {
+    const user = await this.repos.users.findById(userId);
+    if (!user) {
+      return { ok: false as const, code: "NOT_FOUND" as const };
+    }
+    if (user.role === "superadmin") {
+      return { ok: false as const, code: "FORBIDDEN" as const };
+    }
+    const deleted = await this.repos.users.deleteById(userId);
+    if (!deleted) {
+      return { ok: false as const, code: "NOT_FOUND" as const };
+    }
+    return { ok: true as const };
   }
 }

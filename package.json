@@ -9,6 +9,7 @@
   "scripts": {
     "api:dev": "npm --workspace=apps/api run dev",
     "api:seed-dealers": "npm --workspace=apps/api run seed:dealers",
+    "api:clean-db": "npm --workspace=apps/api run clean:db",
     "api:test": "npm --workspace=apps/api run test",
     "api:typecheck": "npm --workspace=apps/api run typecheck",
     "mobile:start": "npm --workspace=apps/mobile run start",

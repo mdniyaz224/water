@@ -25,6 +25,11 @@ jest.mock("expo-keep-awake", () => ({
   deactivateKeepAwake: jest.fn(async () => {}),
 }));
 
+jest.mock("expo-splash-screen", () => ({
+  preventAutoHideAsync: jest.fn(async () => true),
+  hideAsync: jest.fn(async () => {}),
+}));
+
 jest.mock("expo-status-bar", () => ({
   StatusBar: () => null,
 }));

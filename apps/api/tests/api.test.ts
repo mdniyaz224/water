@@ -7,7 +7,7 @@ import { createRepositories } from "../src/repositories/factory.js";
 const TEST_SECRET = "test-secret-minimum-32-characters-long";
 
 async function setupTestApp() {
-  const repos = createRepositories({ dialect: "memory" });
+  const repos = await createRepositories({ dialect: "memory" });
   await repos.init();
   await seedIfEmpty(repos);
   return createApp(repos, TEST_SECRET);
@@ -194,7 +194,7 @@ describe("AquaFlow Multi-Tenant SaaS API", () => {
   });
 
   it("works identically on SQLite repository (swappable DB verification)", async () => {
-    const repos = createRepositories({
+    const repos = await createRepositories({
       dialect: "sqlite",
       sqliteUrl: ":memory:",
     });
@@ -909,5 +909,103 @@ describe("AquaFlow Multi-Tenant SaaS API", () => {
     assert.equal(clearRes.status, 200);
     const clearBody = (await clearRes.json()) as { tenant: { qrImageUrl: string | null } };
     assert.equal(clearBody.tenant.qrImageUrl, null);
+
+    // 4. Control Panel (superadmin) can onboard & edit an agency with a custom QR image
+    const superAdmin = await login(app, "9999999999", "0000");
+    const cpCreateRes = await app.request("/api/v1/saas/tenants", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${superAdmin.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        name: "Control Panel Water",
+        city: "Jaipur",
+        upiId: "cpwater@upi",
+        qrImageUrl: qrDataUri,
+        pricePerGallon: 45,
+        plan: "growth",
+        ownerName: "CP Owner",
+        ownerPhone: "9833000001",
+        ownerPin: "1111",
+      }),
+    });
+    assert.equal(cpCreateRes.status, 201);
+    const cpCreateBody = (await cpCreateRes.json()) as {
+      tenant: { id: string; qrImageUrl: string | null };
+    };
+    assert.equal(cpCreateBody.tenant.qrImageUrl, qrDataUri);
+
+    const cpPatchRes = await app.request(`/api/v1/saas/tenants/${cpCreateBody.tenant.id}`, {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${superAdmin.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ qrImageUrl: "data:image/jpeg;base64,BBB" }),
+    });
+    assert.equal(cpPatchRes.status, 200);
+    const cpPatchBody = (await cpPatchRes.json()) as {
+      tenant: { qrImageUrl: string | null };
+    };
+    assert.equal(cpPatchBody.tenant.qrImageUrl, "data:image/jpeg;base64,BBB");
+  });
+
+  it("allows super admin to delete an agency user and cascade-delete an agency while blocking superadmin deletion", async () => {
+    const app = await setupTestApp();
+    const superAdmin = await login(app, "9999999999", "0000");
+    const owner = await login(app, "9820000001", "1111");
+
+    // Non-superadmin cannot call SaaS delete endpoints
+    const forbiddenDel = await app.request("/api/v1/saas/tenants/tenant-himalaya-02", {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(forbiddenDel.status, 403);
+
+    // SuperAdmin cannot delete a superadmin account
+    const selfDel = await app.request(`/api/v1/saas/users/${superAdmin.user.id}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${superAdmin.token}` },
+    });
+    assert.equal(selfDel.status, 403);
+
+    // Delete Ganga driver -> succeeds & blocked from future logins
+    const delDriverRes = await app.request("/api/v1/saas/users/user-ganga-driver", {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${superAdmin.token}` },
+    });
+    assert.equal(delDriverRes.status, 200);
+
+    const driverLoginAfter = await app.request("/api/v1/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ phone: "9820000002", pin: "2222" }),
+    });
+    assert.equal(driverLoginAfter.status, 401);
+
+    // Cascade delete Himalaya agency -> disappears from overview & owner login fails
+    const delTenantRes = await app.request("/api/v1/saas/tenants/tenant-himalaya-02", {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${superAdmin.token}` },
+    });
+    assert.equal(delTenantRes.status, 200);
+
+    const overviewAfter = (await (
+      await app.request("/api/v1/saas/overview", {
+        headers: { authorization: `Bearer ${superAdmin.token}` },
+      })
+    ).json()) as { tenants: Array<{ id: string }> };
+    assert.equal(
+      overviewAfter.tenants.some((t) => t.id === "tenant-himalaya-02"),
+      false
+    );
+
+    const himalayaOwnerAfter = await app.request("/api/v1/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ phone: "9820000003", pin: "1111" }),
+    });
+    assert.equal(himalayaOwnerAfter.status, 401);
   });
 });

@@ -1,7 +1,8 @@
 import React from "react";
 import { Alert } from "react-native";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react-native";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { PaymentQrModal } from "../src/components/PaymentQrModal";
+import { SplashOverlay } from "../src/components/SplashOverlay";
 import { WalkInModal } from "../src/components/WalkInModal";
 import { DriverScreen } from "../src/screens/DriverScreen";
 import { LoginScreen } from "../src/screens/LoginScreen";
@@ -368,13 +369,14 @@ describe("AquaFlow Mobile UI Unit Tests", () => {
     // Create 5 water dealers via the SaaS Admin UI form
     for (let i = 1; i <= 5; i++) {
       await fireEvent.press(screen.getByText("+ New Agency"));
+      expect(screen.getByText("📷 Upload QR")).toBeTruthy();
       await fireEvent.changeText(screen.getByPlaceholderText("Agency Name"), `Water Dealer ${i}`);
       await fireEvent.changeText(screen.getByPlaceholderText("City"), `City ${i}`);
       await fireEvent.changeText(screen.getByPlaceholderText("Agency UPI ID"), `dealer${i}@upi`);
-      await fireEvent.changeText(screen.getByPlaceholderText("Price/Gallon (₹40)"), String(40 + i));
+      await fireEvent.changeText(screen.getByPlaceholderText("Price per Gallon (₹)"), String(40 + i));
       await fireEvent.changeText(screen.getByPlaceholderText("Owner Name"), `Dealer Owner ${i}`);
       await fireEvent.changeText(screen.getByPlaceholderText("Owner Phone (Login)"), `98500${i}0001`);
-      await fireEvent.changeText(screen.getByPlaceholderText("Owner 4-Digit PIN"), "1111");
+      await fireEvent.changeText(screen.getByPlaceholderText("Owner PIN (4-8 digits)"), "1111");
       await fireEvent.press(screen.getByText("✓ Launch Tenant (₹200/mo)"));
 
       await waitFor(() => {
@@ -385,8 +387,9 @@ describe("AquaFlow Mobile UI Unit Tests", () => {
     expect(onboardSpy).toHaveBeenCalledTimes(5);
     expect(screen.getAllByText(/2 driver\(s\) · 5 customers/).length).toBe(5);
 
-    // Super admin edits first Water Dealer agency details
+    // Super admin edits first Water Dealer agency details (and sees Upload QR control)
     await fireEvent.press(screen.getAllByText("✏️ Edit Agency")[0]);
+    expect(screen.getByText("📷 Upload QR")).toBeTruthy();
     await fireEvent.press(screen.getByText("✓ Save Agency"));
 
     // Super admin opens Owner & Drivers for first Water Dealer and edits a user
@@ -566,7 +569,7 @@ describe("AquaFlow Mobile UI Unit Tests", () => {
       await fireEvent.changeText(screen.getByPlaceholderText("e.g. Raju Kumar"), `Delivery Partner ${d}`);
       await fireEvent.changeText(screen.getByPlaceholderText("e.g. Gandhi Nagar"), `Zone ${d}`);
       await fireEvent.changeText(screen.getByPlaceholderText("e.g. 9876543210"), `986001000${d}`);
-      await fireEvent.changeText(screen.getByPlaceholderText("2222"), `222${d}`);
+      await fireEvent.changeText(screen.getByPlaceholderText("4-8 digit PIN"), `222${d}`);
       await fireEvent.press(screen.getByText("+ Create Delivery Boy"));
 
       await waitFor(() => {
@@ -751,5 +754,143 @@ describe("AquaFlow Mobile UI Unit Tests", () => {
         })
       );
     });
+  });
+
+  it("SplashOverlay renders branding and invokes onFinish once ready", async () => {
+    const onFinish = jest.fn();
+    const { unmount } = await render(<SplashOverlay ready onFinish={onFinish} />);
+
+    expect(screen.getByText("AquaFlow")).toBeTruthy();
+    expect(screen.getByText("PURE WATER DELIVERY SAAS")).toBeTruthy();
+    expect(screen.getByText("Preparing your water route...")).toBeTruthy();
+
+    await act(async () => {
+      jest.advanceTimersByTime(1800);
+    });
+    await waitFor(() => {
+      expect(onFinish).toHaveBeenCalled();
+    });
+
+    unmount();
+  });
+
+  it("LoginScreen shows inline validation errors for invalid phone or PIN before calling API", async () => {
+    const loginSpy = jest.spyOn(api, "login");
+    const onSuccess = jest.fn();
+    await render(<LoginScreen onSuccess={onSuccess} />);
+
+    await fireEvent.changeText(screen.getByPlaceholderText("Enter 10-digit phone"), "12345");
+    await fireEvent.changeText(screen.getByPlaceholderText("••••"), "1111");
+    await fireEvent.press(screen.getByText("Sign In →"));
+    expect(screen.getByText("Enter a valid 10 to 15 digit mobile number.")).toBeTruthy();
+
+    await fireEvent.changeText(screen.getByPlaceholderText("Enter 10-digit phone"), "9850010001");
+    await fireEvent.changeText(screen.getByPlaceholderText("••••"), "12ab");
+    await fireEvent.press(screen.getByText("Sign In →"));
+    expect(screen.getByText("PIN must be 4 to 8 numeric digits.")).toBeTruthy();
+
+    expect(loginSpy).not.toHaveBeenCalled();
+    expect(onSuccess).not.toHaveBeenCalled();
+  });
+
+  it("SaasAdminScreen allows super admin to confirm and delete a user and an agency", async () => {
+    const tenantsList: SaasOverviewResponse["tenants"] = [
+      {
+        id: "ten-del-1",
+        code: "DEL01",
+        name: "Delete Test Agency",
+        city: "Pune",
+        upiId: "del@upi",
+        qrImageUrl: null,
+        pricePerGallon: 40,
+        jarDepositAmount: 100,
+        vanStockDefault: 40,
+        brandColor: "#0284c7",
+        plan: "growth",
+        subStatus: "active",
+        subExpiresAt: "2027-01-20T00:00:00.000Z",
+        driversCount: 1,
+        customersCount: 0,
+        gallonsToday: 0,
+      },
+    ];
+    let usersList: Array<{
+      id: string;
+      tenantId: string | null;
+      name: string;
+      phone: string;
+      role: "owner" | "driver";
+      area?: string | null;
+      isActive: boolean;
+      createdAt: string;
+    }> = [
+      {
+        id: "usr-del-1",
+        tenantId: "ten-del-1",
+        name: "Removable Driver",
+        phone: "9899001122",
+        role: "driver",
+        area: "East",
+        isActive: true,
+        createdAt: "2026-12-20T00:00:00.000Z",
+      },
+    ];
+
+    jest.spyOn(Alert, "alert").mockImplementation((_title, _msg, buttons) => {
+      const confirmBtn = buttons?.find((b) => b.style === "destructive");
+      confirmBtn?.onPress?.();
+    });
+
+    jest.spyOn(api, "getSaasOverview").mockImplementation(async () => ({
+      kpis: {
+        mrr: tenantsList.length * 200,
+        totalTenants: tenantsList.length,
+        activeTenants: tenantsList.length,
+        trialTenants: 0,
+        totalGallonsToday: 0,
+        totalDriverSeats: usersList.length,
+      },
+      tenants: [...tenantsList],
+    }));
+
+    jest.spyOn(api, "getSaasTenantUsers").mockImplementation(async () => ({
+      users: [...usersList],
+    }));
+
+    const delUserSpy = jest.spyOn(api, "deleteSaasUser").mockImplementation(async (_t, userId) => {
+      usersList = usersList.filter((u) => u.id !== userId);
+      return { ok: true, deletedUserId: userId };
+    });
+
+    const delTenantSpy = jest.spyOn(api, "deleteSaasTenant").mockImplementation(async (_t, tenantId) => {
+      const idx = tenantsList.findIndex((t) => t.id === tenantId);
+      if (idx >= 0) tenantsList.splice(idx, 1);
+      return { ok: true, deletedTenantId: tenantId };
+    });
+
+    const { unmount } = await render(<SaasAdminScreen token="superadmin-del-token" />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Delete Test Agency")).toBeTruthy();
+    });
+
+    await fireEvent.press(screen.getByText("👥 Owner & Drivers"));
+    await waitFor(() => {
+      expect(screen.getByText(/Removable Driver/)).toBeTruthy();
+    });
+
+    await fireEvent.press(screen.getByText("🗑️"));
+    await waitFor(() => {
+      expect(delUserSpy).toHaveBeenCalledWith("superadmin-del-token", "usr-del-1");
+      expect(screen.queryByText(/Removable Driver/)).toBeNull();
+    });
+
+    await fireEvent.press(screen.getByText("🗑️ Delete"));
+    await waitFor(() => {
+      expect(delTenantSpy).toHaveBeenCalledWith("superadmin-del-token", "ten-del-1");
+      expect(screen.queryByText("Delete Test Agency")).toBeNull();
+    });
+
+    unmount();
   });
 });

@@ -4,9 +4,19 @@
     "slug": "aquaflow-water-saas",
     "version": "1.0.0",
     "orientation": "portrait",
+    "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#06162E"
+    },
     "android": {
       "package": "com.aquaflow.watersaas",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0B2545"
+      },
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.READ_EXTERNAL_STORAGE",
@@ -25,6 +35,15 @@
         "expo-image-picker",
         {
           "photosPermission": "Allow AquaFlow to attach customer or shop photos for delivery drivers."
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 200,
+          "resizeMode": "contain",
+          "backgroundColor": "#06162E"
         }
       ]
     ],

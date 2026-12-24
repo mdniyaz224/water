@@ -1,22 +1,47 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
+import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
-import React, { useEffect, useState } from "react";
+import React, { Suspense, lazy, useEffect, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { Pressable } from "./src/components/SoftPressable";
-import { DriverScreen } from "./src/screens/DriverScreen";
-import { LoginScreen } from "./src/screens/LoginScreen";
-import { OwnerDashboardScreen } from "./src/screens/OwnerDashboardScreen";
-import { ProfileScreen } from "./src/screens/ProfileScreen";
-import { SaasAdminScreen } from "./src/screens/SaasAdminScreen";
+import { SplashOverlay } from "./src/components/SplashOverlay";
 import { subscribeApiBusy } from "./src/services/api";
 import { COLORS } from "./src/theme/colors";
 import type { AuthUser, Tenant } from "./src/types/app";
 
+const LoginScreen = lazy(() =>
+  import("./src/screens/LoginScreen").then((m) => ({ default: m.LoginScreen }))
+);
+const DriverScreen = lazy(() =>
+  import("./src/screens/DriverScreen").then((m) => ({ default: m.DriverScreen }))
+);
+const OwnerDashboardScreen = lazy(() =>
+  import("./src/screens/OwnerDashboardScreen").then((m) => ({
+    default: m.OwnerDashboardScreen,
+  }))
+);
+const SaasAdminScreen = lazy(() =>
+  import("./src/screens/SaasAdminScreen").then((m) => ({ default: m.SaasAdminScreen }))
+);
+const ProfileScreen = lazy(() =>
+  import("./src/screens/ProfileScreen").then((m) => ({ default: m.ProfileScreen }))
+);
+
+function ScreenLoader() {
+  return (
+    <View style={styles.screenLoader}>
+      <ActivityIndicator size="large" color={COLORS.ocean} />
+    </View>
+  );
+}
+
 const SESSION_KEY = "aquaflow_session_v1";
 const KEEP_AWAKE_TAG = "aquaflow-always-on";
+
+SplashScreen.preventAutoHideAsync().catch(() => {});
 
 type AppTab = "dashboard" | "driver" | "admin" | "profile";
 
@@ -45,6 +70,8 @@ export default function App() {
   // Keep screen light continuously ON by default so phone never sleeps mid-delivery
   const [keepScreenOn, setKeepScreenOn] = useState(true);
   const [apiBusy, setApiBusy] = useState(false);
+  const [sessionReady, setSessionReady] = useState(false);
+  const [showSplash, setShowSplash] = useState(true);
 
   useEffect(() => subscribeApiBusy(setApiBusy), []);
 
@@ -60,17 +87,22 @@ export default function App() {
   }, [keepScreenOn]);
 
   useEffect(() => {
-    AsyncStorage.getItem(SESSION_KEY).then((raw) => {
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw) as Session;
-          setSession(parsed);
-          setActiveTab(getDefaultTab(parsed.user.role));
-        } catch {
-          // ignore corrupt cache
+    AsyncStorage.getItem(SESSION_KEY)
+      .then((raw) => {
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw) as Session;
+            setSession(parsed);
+            setActiveTab(getDefaultTab(parsed.user.role));
+          } catch {
+            // ignore corrupt cache
+          }
         }
-      }
-    });
+      })
+      .finally(() => {
+        setSessionReady(true);
+        SplashScreen.hideAsync().catch(() => {});
+      });
   }, []);
 
   async function handleLogin(next: Session) {
@@ -97,7 +129,9 @@ export default function App() {
         <SafeAreaView style={styles.safeArea} edges={["top", "bottom"]}>
           <StatusBar style="light" />
           {!session ? (
-            <LoginScreen onSuccess={handleLogin} />
+            <Suspense fallback={<ScreenLoader />}>
+              <LoginScreen onSuccess={handleLogin} />
+            </Suspense>
           ) : (
             <View style={{ flex: 1 }}>
               {/* Polished Brand + User Header */}
@@ -141,25 +175,27 @@ export default function App() {
                 </Pressable>
               </View>
 
-              {/* Strict Role-Based Screen Routing */}
+              {/* Strict Role-Based Screen Routing (Lazy-Loaded per Role/Tab) */}
               <View style={{ flex: 1 }}>
-                {activeTab === "profile" ? (
-                  <ProfileScreen
-                    token={session.token}
-                    user={session.user}
-                    tenant={session.tenant}
-                    keepScreenOn={keepScreenOn}
-                    onToggleKeepScreenOn={setKeepScreenOn}
-                    onProfileUpdated={handleProfileUpdated}
-                    onLogout={handleLogout}
-                  />
-                ) : session.user.role === "driver" ? (
-                  <DriverScreen token={session.token} />
-                ) : session.user.role === "superadmin" ? (
-                  <SaasAdminScreen token={session.token} />
-                ) : (
-                  <OwnerDashboardScreen token={session.token} />
-                )}
+                <Suspense fallback={<ScreenLoader />}>
+                  {activeTab === "profile" ? (
+                    <ProfileScreen
+                      token={session.token}
+                      user={session.user}
+                      tenant={session.tenant}
+                      keepScreenOn={keepScreenOn}
+                      onToggleKeepScreenOn={setKeepScreenOn}
+                      onProfileUpdated={handleProfileUpdated}
+                      onLogout={handleLogout}
+                    />
+                  ) : session.user.role === "driver" ? (
+                    <DriverScreen token={session.token} />
+                  ) : session.user.role === "superadmin" ? (
+                    <SaasAdminScreen token={session.token} />
+                  ) : (
+                    <OwnerDashboardScreen token={session.token} />
+                  )}
+                </Suspense>
               </View>
 
               {/* Standard Bottom Tab Bar */}
@@ -204,6 +240,9 @@ export default function App() {
                 <Text style={styles.globalLoaderText}>Syncing...</Text>
               </View>
             </View>
+          )}
+          {showSplash && (
+            <SplashOverlay ready={sessionReady} onFinish={() => setShowSplash(false)} />
           )}
         </SafeAreaView>
       </SafeAreaProvider>
@@ -332,4 +371,10 @@ const styles = StyleSheet.create({
     borderColor: "rgba(56, 189, 248, 0.45)",
   },
   globalLoaderText: { color: COLORS.white, fontSize: 12, fontWeight: "800" },
+  screenLoader: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: COLORS.bg,
+  },
 });

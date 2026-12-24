@@ -13,18 +13,22 @@ export interface ITenantRepository {
   findByCode(code: string): Promise<Tenant | null>;
   create(tenant: Tenant): Promise<Tenant>;
   update(id: string, patch: Partial<Tenant>): Promise<Tenant | null>;
+  deleteCascade(id: string): Promise<boolean>;
 }
 
 export interface IUserRepository {
   findByPhone(phone: string): Promise<User | null>;
   findById(id: string): Promise<User | null>;
   findByTenant(tenantId: string): Promise<User[]>;
+  findAll(): Promise<User[]>;
   create(user: User): Promise<User>;
   update(id: string, patch: Partial<User>): Promise<User | null>;
+  deleteById(id: string): Promise<boolean>;
 }
 
 export interface ICustomerRepository {
   findByTenant(tenantId: string): Promise<Customer[]>;
+  findAllActive(): Promise<Customer[]>;
   findById(tenantId: string, id: string): Promise<Customer | null>;
   create(customer: Customer): Promise<Customer>;
   update(tenantId: string, id: string, patch: Partial<Customer>): Promise<Customer | null>;
@@ -32,10 +36,12 @@ export interface ICustomerRepository {
 
 export interface IDeliveryRepository {
   findByTenantAndDate(tenantId: string, date: string): Promise<Delivery[]>;
+  findByDate(date: string): Promise<Delivery[]>;
   findByTenantBetweenDates(tenantId: string, startDate: string, endDate: string): Promise<Delivery[]>;
   findById(tenantId: string, id: string): Promise<Delivery | null>;
   findByClientTxId(tenantId: string, clientTxId: string): Promise<Delivery | null>;
   create(delivery: Delivery): Promise<Delivery>;
+  createMany(deliveries: Delivery[]): Promise<Delivery[]>;
   update(tenantId: string, id: string, patch: Partial<Delivery>): Promise<Delivery | null>;
   deleteById(tenantId: string, id: string): Promise<void>;
 }

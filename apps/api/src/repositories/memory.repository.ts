@@ -42,6 +42,26 @@ export function createMemoryRepositories(): RepositoryBundle {
         tenants.set(id, next);
         return { ...next };
       },
+      async deleteCascade(id) {
+        if (!tenants.has(id)) return false;
+        tenants.delete(id);
+        for (const [uid, u] of users) {
+          if (u.tenantId === id) users.delete(uid);
+        }
+        for (const [cid, c] of customers) {
+          if (c.tenantId === id) customers.delete(cid);
+        }
+        for (const [did, d] of deliveries) {
+          if (d.tenantId === id) deliveries.delete(did);
+        }
+        for (const [pid, p] of payments) {
+          if (p.tenantId === id) payments.delete(pid);
+        }
+        for (const [sid, s] of subscriptions) {
+          if (s.tenantId === id) subscriptions.delete(sid);
+        }
+        return true;
+      },
     },
 
     users: {
@@ -54,6 +74,9 @@ export function createMemoryRepositories(): RepositoryBundle {
       async findByTenant(tenantId) {
         return Array.from(users.values()).filter((u) => u.tenantId === tenantId);
       },
+      async findAll() {
+        return Array.from(users.values());
+      },
       async create(user) {
         users.set(user.id, { ...user });
         return { ...user };
@@ -65,6 +88,16 @@ export function createMemoryRepositories(): RepositoryBundle {
         users.set(id, next);
         return { ...next };
       },
+      async deleteById(id) {
+        if (!users.has(id)) return false;
+        users.delete(id);
+        for (const [cid, c] of customers) {
+          if (c.assignedDriverId === id) {
+            customers.set(cid, { ...c, assignedDriverId: null });
+          }
+        }
+        return true;
+      },
     },
 
     customers: {
@@ -72,6 +105,9 @@ export function createMemoryRepositories(): RepositoryBundle {
         return Array.from(customers.values())
           .filter((c) => c.tenantId === tenantId && c.isActive)
           .sort((a, b) => a.sortOrder - b.sortOrder);
+      },
+      async findAllActive() {
+        return Array.from(customers.values()).filter((c) => c.isActive);
       },
       async findById(tenantId, id) {
         const c = customers.get(id);
@@ -96,6 +132,9 @@ export function createMemoryRepositories(): RepositoryBundle {
           (d) => d.tenantId === tenantId && d.deliveryDate === date
         );
       },
+      async findByDate(date) {
+        return Array.from(deliveries.values()).filter((d) => d.deliveryDate === date);
+      },
       async findByTenantBetweenDates(tenantId, startDate, endDate) {
         return Array.from(deliveries.values()).filter(
           (d) =>
@@ -118,6 +157,12 @@ export function createMemoryRepositories(): RepositoryBundle {
       async create(delivery) {
         deliveries.set(delivery.id, { ...delivery });
         return { ...delivery };
+      },
+      async createMany(items) {
+        for (const delivery of items) {
+          deliveries.set(delivery.id, { ...delivery });
+        }
+        return items.map((d) => ({ ...d }));
       },
       async update(tenantId, id, patch) {
         const cur = deliveries.get(id);

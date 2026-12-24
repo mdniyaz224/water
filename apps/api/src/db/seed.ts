@@ -3,8 +3,11 @@ import type { RepositoryBundle } from "../repositories/interfaces.js";
 import { hashPin } from "../utils/auth.js";
 
 export async function seedIfEmpty(repos: RepositoryBundle): Promise<void> {
-  const existingTenants = await repos.tenants.findAll();
-  if (existingTenants.length > 0) return;
+  const [existingTenants, existingUsers] = await Promise.all([
+    repos.tenants.findAll(),
+    repos.users.findAll(),
+  ]);
+  if (existingTenants.length > 0 || existingUsers.length > 0) return;
 
   const now = new Date().toISOString();
   const nextMonth = new Date(Date.now() + 30 * 86400_000).toISOString();

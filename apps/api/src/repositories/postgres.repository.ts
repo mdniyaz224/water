@@ -126,6 +126,10 @@ export function createPostgresRepositories(connectionString: string): Repository
       await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_target INTEGER`);
       await pool.query(`ALTER TABLE customers ADD COLUMN IF NOT EXISTS assigned_driver_id TEXT`);
       await pool.query(`ALTER TABLE tenants ADD COLUMN IF NOT EXISTS qr_image_url TEXT`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_users_tenant ON users (tenant_id)`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_deliveries_client_tx ON deliveries (tenant_id, client_tx_id)`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_payments_client_tx ON payments (tenant_id, client_tx_id)`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_saas_sub_tenant ON saas_subscriptions (tenant_id)`);
     },
     async close() {
       await pool.end();
@@ -151,8 +155,36 @@ export function createPostgresRepositories(connectionString: string): Repository
         return tenant;
       },
       async update(id, patch) {
-        await db.update(tenantsPgTable).set(patch).where(eq(tenantsPgTable.id, id));
-        return this.findById(id);
+        const rows = await db
+          .update(tenantsPgTable)
+          .set(patch)
+          .where(eq(tenantsPgTable.id, id))
+          .returning();
+        const r = rows[0];
+        return r ? { ...r, plan: r.plan as PlanTier, subStatus: r.subStatus as SubStatus } : null;
+      },
+      async deleteCascade(id) {
+        const client = await pool.connect();
+        try {
+          await client.query("BEGIN");
+          const del = await client.query("DELETE FROM tenants WHERE id = $1", [id]);
+          if ((del.rowCount ?? 0) === 0) {
+            await client.query("ROLLBACK");
+            return false;
+          }
+          await client.query("DELETE FROM deliveries WHERE tenant_id = $1", [id]);
+          await client.query("DELETE FROM payments WHERE tenant_id = $1", [id]);
+          await client.query("DELETE FROM saas_subscriptions WHERE tenant_id = $1", [id]);
+          await client.query("DELETE FROM customers WHERE tenant_id = $1", [id]);
+          await client.query("DELETE FROM users WHERE tenant_id = $1", [id]);
+          await client.query("COMMIT");
+          return true;
+        } catch (err) {
+          await client.query("ROLLBACK").catch(() => {});
+          throw err;
+        } finally {
+          client.release();
+        }
       },
     },
 
@@ -171,13 +203,40 @@ export function createPostgresRepositories(connectionString: string): Repository
         const rows = await db.select().from(usersPgTable).where(eq(usersPgTable.tenantId, tenantId));
         return rows.map((r) => ({ ...r, role: r.role as UserRole }));
       },
+      async findAll() {
+        const rows = await db.select().from(usersPgTable);
+        return rows.map((r) => ({ ...r, role: r.role as UserRole }));
+      },
       async create(user) {
         await db.insert(usersPgTable).values(user);
         return user;
       },
       async update(id, patch) {
-        await db.update(usersPgTable).set(patch).where(eq(usersPgTable.id, id));
-        return this.findById(id);
+        const rows = await db
+          .update(usersPgTable)
+          .set(patch)
+          .where(eq(usersPgTable.id, id))
+          .returning();
+        const r = rows[0];
+        return r ? { ...r, role: r.role as UserRole } : null;
+      },
+      async deleteById(id) {
+        const client = await pool.connect();
+        try {
+          await client.query("BEGIN");
+          await client.query(
+            "UPDATE customers SET assigned_driver_id = NULL WHERE assigned_driver_id = $1",
+            [id]
+          );
+          const del = await client.query("DELETE FROM users WHERE id = $1", [id]);
+          await client.query("COMMIT");
+          return (del.rowCount ?? 0) > 0;
+        } catch (err) {
+          await client.query("ROLLBACK").catch(() => {});
+          throw err;
+        } finally {
+          client.release();
+        }
       },
     },
 
@@ -188,6 +247,13 @@ export function createPostgresRepositories(connectionString: string): Repository
           .from(customersPgTable)
           .where(and(eq(customersPgTable.tenantId, tenantId), eq(customersPgTable.isActive, true)))
           .orderBy(asc(customersPgTable.sortOrder));
+        return rows.map((r) => ({ ...r, billingType: r.billingType as BillingType }));
+      },
+      async findAllActive() {
+        const rows = await db
+          .select()
+          .from(customersPgTable)
+          .where(eq(customersPgTable.isActive, true));
         return rows.map((r) => ({ ...r, billingType: r.billingType as BillingType }));
       },
       async findById(tenantId, id) {
@@ -203,11 +269,13 @@ export function createPostgresRepositories(connectionString: string): Repository
         return customer;
       },
       async update(tenantId, id, patch) {
-        await db
+        const rows = await db
           .update(customersPgTable)
           .set(patch)
-          .where(and(eq(customersPgTable.tenantId, tenantId), eq(customersPgTable.id, id)));
-        return this.findById(tenantId, id);
+          .where(and(eq(customersPgTable.tenantId, tenantId), eq(customersPgTable.id, id)))
+          .returning();
+        const r = rows[0];
+        return r ? { ...r, billingType: r.billingType as BillingType } : null;
       },
     },
 
@@ -217,6 +285,13 @@ export function createPostgresRepositories(connectionString: string): Repository
           .select()
           .from(deliveriesPgTable)
           .where(and(eq(deliveriesPgTable.tenantId, tenantId), eq(deliveriesPgTable.deliveryDate, date)));
+        return rows.map((r) => ({ ...r, status: r.status as DeliveryStatus }));
+      },
+      async findByDate(date) {
+        const rows = await db
+          .select()
+          .from(deliveriesPgTable)
+          .where(eq(deliveriesPgTable.deliveryDate, date));
         return rows.map((r) => ({ ...r, status: r.status as DeliveryStatus }));
       },
       async findByTenantBetweenDates(tenantId, startDate, endDate) {
@@ -252,12 +327,19 @@ export function createPostgresRepositories(connectionString: string): Repository
         await db.insert(deliveriesPgTable).values(delivery);
         return delivery;
       },
+      async createMany(deliveries) {
+        if (deliveries.length === 0) return [];
+        await db.insert(deliveriesPgTable).values(deliveries);
+        return deliveries;
+      },
       async update(tenantId, id, patch) {
-        await db
+        const rows = await db
           .update(deliveriesPgTable)
           .set(patch)
-          .where(and(eq(deliveriesPgTable.tenantId, tenantId), eq(deliveriesPgTable.id, id)));
-        return this.findById(tenantId, id);
+          .where(and(eq(deliveriesPgTable.tenantId, tenantId), eq(deliveriesPgTable.id, id)))
+          .returning();
+        const r = rows[0];
+        return r ? { ...r, status: r.status as DeliveryStatus } : null;
       },
       async deleteById(tenantId, id) {
         await db

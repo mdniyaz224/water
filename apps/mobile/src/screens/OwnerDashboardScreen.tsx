@@ -1,8 +1,4 @@
-import { File, Paths } from "expo-file-system";
-import * as ImageManipulator from "expo-image-manipulator";
-import * as ImagePicker from "expo-image-picker";
-import * as Sharing from "expo-sharing";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -16,9 +12,19 @@ import {
 } from "react-native";
 import { Pressable } from "../components/SoftPressable";
 import { CustomerAvatar } from "../components/CustomerAvatar";
-import { PaymentQrModal } from "../components/PaymentQrModal";
-import { api } from "../services/api";
+
+const PaymentQrModal = lazy(() =>
+  import("../components/PaymentQrModal").then((m) => ({ default: m.PaymentQrModal }))
+);
+import { api, readScreenCache, writeScreenCache } from "../services/api";
 import { COLORS } from "../theme/colors";
+import {
+  isValidPin,
+  isValidPhone,
+  isValidUpi,
+  normalizePhone,
+  parseIntInRange,
+} from "../utils/validation";
 import type {
   BillingType,
   DeliveryCard,
@@ -49,7 +55,7 @@ export function OwnerDashboardScreen({ token }: Props) {
   >([]);
   const [dName, setDName] = useState("");
   const [dPhone, setDPhone] = useState("");
-  const [dPin, setDPin] = useState("2222");
+  const [dPin, setDPin] = useState("");
   const [dArea, setDArea] = useState("");
   const [creatingDriver, setCreatingDriver] = useState(false);
   const [editingDriverId, setEditingDriverId] = useState<string | null>(null);
@@ -76,48 +82,98 @@ export function OwnerDashboardScreen({ token }: Props) {
   const [cAddress, setCAddress] = useState("");
   const [cLandmark, setCLandmark] = useState("");
   const [cBilling, setCBilling] = useState<BillingType>("daily");
-  const [cQty, setCQty] = useState("2");
+  const [cQty, setCQty] = useState("1");
   const [cPhoto, setCPhoto] = useState("avatar:sky");
   const [cDriverId, setCDriverId] = useState<string | null>(null);
 
   const [qrCard, setQrCard] = useState<DeliveryCard | null>(null);
 
-  const loadData = useCallback(async (opts?: { silent?: boolean }) => {
-    try {
-      const [d, r, dr] = await Promise.all([
-        api.getOwnerDashboard(token, opts),
-        api.getOwnerReport(token, period, opts),
-        api.getOwnerDrivers(token, opts),
-      ]);
-      setDash(d);
-      setReport(r);
-      setDrivers(dr.drivers);
-      setSUpi(d.tenant.upiId);
-      setSPrice(String(d.tenant.pricePerGallon));
-      setSDeposit(String(d.tenant.jarDepositAmount));
-      setSStock(String(d.tenant.vanStockDefault));
-    } catch (err) {
-      if (!opts?.silent) {
-        Alert.alert("Error", err instanceof Error ? err.message : "Failed to load dashboard");
+  const cacheKey = `owner_dash_${token.slice(-12)}`;
+
+  const applyDash = useCallback((d: OwnerDashboardResponse) => {
+    setDash(d);
+    setDrivers((prev) =>
+      prev.length > 0
+        ? prev
+        : d.driverStats
+            .filter((ds) => ds.role === "driver")
+            .map((ds) => ({
+              id: ds.driverId,
+              name: ds.driverName,
+              phone: ds.phone,
+              area: ds.area ?? null,
+              dailyTarget: ds.dailyTarget,
+              isActive: ds.isActive,
+            }))
+    );
+    setSUpi(d.tenant.upiId);
+    setSPrice(String(d.tenant.pricePerGallon));
+    setSDeposit(String(d.tenant.jarDepositAmount));
+    setSStock(String(d.tenant.vanStockDefault));
+  }, []);
+
+  const loadData = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      try {
+        const shouldFetchReport = !opts?.silent || section === "reports";
+        const [d, dr, r] = await Promise.all([
+          api.getOwnerDashboard(token, opts),
+          opts?.silent ? Promise.resolve(null) : api.getOwnerDrivers(token, opts),
+          shouldFetchReport ? api.getOwnerReport(token, period, opts) : Promise.resolve(null),
+        ]);
+        applyDash(d);
+        if (dr) {
+          setDrivers(dr.drivers);
+        } else {
+          setDrivers(
+            d.driverStats
+              .filter((ds) => ds.role === "driver")
+              .map((ds) => ({
+                id: ds.driverId,
+                name: ds.driverName,
+                phone: ds.phone,
+                area: ds.area ?? null,
+                dailyTarget: ds.dailyTarget,
+                isActive: ds.isActive,
+              }))
+          );
+        }
+        if (r) setReport(r);
+        writeScreenCache(cacheKey, d);
+      } catch (err) {
+        if (!opts?.silent) {
+          Alert.alert("Error", err instanceof Error ? err.message : "Failed to load dashboard");
+        }
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
       }
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [token, period]);
+    },
+    [token, period, section, cacheKey, applyDash]
+  );
 
   useEffect(() => {
+    let active = true;
+    readScreenCache<OwnerDashboardResponse>(cacheKey).then((cached) => {
+      if (active && cached) {
+        applyDash(cached);
+        setLoading(false);
+      }
+    });
     loadData();
     const timer = setInterval(() => loadData({ silent: true }), 15000);
-    return () => clearInterval(timer);
-  }, [loadData]);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [cacheKey, period]);
 
   async function handleSaveDriver() {
     const name = dName.trim();
-    const phone = dPhone.trim();
+    const phone = normalizePhone(dPhone);
     const pin = dPin.trim();
-    if (!name || phone.length < 6 || pin.length < 4) {
-      Alert.alert("Missing fields", "Enter driver name, valid phone (6+ digits), and 4-8 digit PIN.");
+    if (!name || !isValidPhone(phone) || !isValidPin(pin)) {
+      Alert.alert("Missing fields", "Enter driver name, valid 10-15 digit phone, and 4-8 numeric PIN.");
       return;
     }
     const area = dArea.trim() || undefined;
@@ -126,7 +182,7 @@ export function OwnerDashboardScreen({ token }: Props) {
       await api.createDriver(token, { name, phone, pin, area });
       setDName("");
       setDPhone("");
-      setDPin("2222");
+      setDPin("");
       setDArea("");
       setShowAddDriver(false);
       await loadData();
@@ -155,14 +211,14 @@ export function OwnerDashboardScreen({ token }: Props) {
 
   async function handleSaveDriverEdit(driverId: string) {
     const name = editDName.trim();
-    const phone = editDPhone.trim();
+    const phone = normalizePhone(editDPhone);
     const pin = editDPin.trim();
-    if (!name || phone.length < 6) {
-      Alert.alert("Invalid Details", "Enter driver name and valid phone (6+ digits).");
+    if (!name || !isValidPhone(phone)) {
+      Alert.alert("Invalid Details", "Enter driver name and valid 10-15 digit phone.");
       return;
     }
-    if (pin && (pin.length < 4 || pin.length > 8)) {
-      Alert.alert("Invalid PIN", "New PIN must be 4 to 8 digits.");
+    if (pin && !isValidPin(pin)) {
+      Alert.alert("Invalid PIN", "New PIN must be 4 to 8 numeric digits.");
       return;
     }
     setSavingDriverEdit(true);
@@ -185,13 +241,28 @@ export function OwnerDashboardScreen({ token }: Props) {
   }
 
   async function handleSaveSettings() {
+    const upi = sUpi.trim();
+    if (upi && !isValidUpi(upi)) {
+      Alert.alert("Invalid UPI ID", "Enter a valid UPI ID (e.g. agency@upi).");
+      return;
+    }
+    const pricePerGallon = parseIntInRange(sPrice, 5, 500);
+    const jarDepositAmount = parseIntInRange(sDeposit, 0, 2000);
+    const vanStockDefault = parseIntInRange(sStock, 5, 500);
+    if (pricePerGallon === null || jarDepositAmount === null || vanStockDefault === null) {
+      Alert.alert(
+        "Invalid Numbers",
+        "Price (₹5-500), Deposit (₹0-2000), and Van Stock (5-500) must be whole numbers."
+      );
+      return;
+    }
     setSavingSettings(true);
     try {
       await api.updateOwnerSettings(token, {
-        upiId: sUpi.trim() || undefined,
-        pricePerGallon: Math.max(5, parseInt(sPrice || "40", 10)),
-        jarDepositAmount: Math.max(0, parseInt(sDeposit || "100", 10)),
-        vanStockDefault: Math.max(5, parseInt(sStock || "40", 10)),
+        upiId: upi || undefined,
+        pricePerGallon,
+        jarDepositAmount,
+        vanStockDefault,
       });
       await loadData();
       Alert.alert("Saved", "Agency settings updated.");
@@ -202,33 +273,58 @@ export function OwnerDashboardScreen({ token }: Props) {
     }
   }
 
-  async function pickAgencyQr() {
+  async function pickEncodedImage(opts: {
+    aspect: [number, number];
+    width: number;
+    compress: number;
+    format: "jpeg" | "webp";
+    permissionMsg: string;
+  }): Promise<string | null> {
+    const [ImagePicker, ImageManipulator] = await Promise.all([
+      import("expo-image-picker"),
+      import("expo-image-manipulator"),
+    ]);
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
-      Alert.alert("Permission needed", "Allow gallery access to upload your payment QR image.");
-      return;
+      Alert.alert("Permission needed", opts.permissionMsg);
+      return null;
     }
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ["images"],
       allowsEditing: true,
-      aspect: [1, 1],
+      aspect: opts.aspect,
       quality: 0.8,
     });
-    if (result.canceled || !result.assets[0]) return;
+    if (result.canceled || !result.assets[0]) return null;
 
+    const manipulated = await ImageManipulator.manipulateAsync(
+      result.assets[0].uri,
+      [{ resize: { width: opts.width } }],
+      {
+        compress: opts.compress,
+        format:
+          opts.format === "webp"
+            ? ImageManipulator.SaveFormat.WEBP
+            : ImageManipulator.SaveFormat.JPEG,
+        base64: true,
+      }
+    );
+    if (!manipulated.base64) return null;
+    return `data:image/${opts.format};base64,${manipulated.base64}`;
+  }
+
+  async function pickAgencyQr() {
     setUploadingQr(true);
     try {
-      const manipulated = await ImageManipulator.manipulateAsync(
-        result.assets[0].uri,
-        [{ resize: { width: 520 } }],
-        { compress: 0.72, format: ImageManipulator.SaveFormat.JPEG, base64: true }
-      );
-      if (!manipulated.base64) {
-        throw new Error("Could not read selected QR image");
-      }
-      await api.updateOwnerSettings(token, {
-        qrImageUrl: `data:image/jpeg;base64,${manipulated.base64}`,
+      const dataUri = await pickEncodedImage({
+        aspect: [1, 1],
+        width: 520,
+        compress: 0.72,
+        format: "jpeg",
+        permissionMsg: "Allow gallery access to upload your payment QR image.",
       });
+      if (!dataUri) return;
+      await api.updateOwnerSettings(token, { qrImageUrl: dataUri });
       await loadData();
       Alert.alert("QR Uploaded", "Your custom payment QR code is now shown to customers.");
     } catch (err) {
@@ -252,44 +348,43 @@ export function OwnerDashboardScreen({ token }: Props) {
   }
 
   async function pickCustomerPhoto() {
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) {
-      Alert.alert("Permission needed", "Allow gallery access to attach a customer photo.");
-      return;
-    }
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ["images"],
-      allowsEditing: true,
+    const dataUri = await pickEncodedImage({
       aspect: [4, 3],
-      quality: 0.7,
+      width: 420,
+      compress: 0.55,
+      format: "webp",
+      permissionMsg: "Allow gallery access to attach a customer photo.",
     });
-    if (result.canceled || !result.assets[0]) return;
-
-    const manipulated = await ImageManipulator.manipulateAsync(
-      result.assets[0].uri,
-      [{ resize: { width: 420 } }],
-      { compress: 0.55, format: ImageManipulator.SaveFormat.WEBP, base64: true }
-    );
-    if (manipulated.base64) {
-      setCPhoto(`data:image/webp;base64,${manipulated.base64}`);
-    }
+    if (dataUri) setCPhoto(dataUri);
   }
 
   async function handleSaveCustomer() {
-    if (!cName.trim() || !cAddress.trim()) {
-      Alert.alert("Missing fields", "Enter customer name and address.");
+    const name = cName.trim();
+    const address = cAddress.trim();
+    const rawPhone = cPhone.trim();
+    if (!name || address.length < 2) {
+      Alert.alert("Missing fields", "Enter customer name and address (at least 2 characters).");
+      return;
+    }
+    if (!isValidPhone(rawPhone)) {
+      Alert.alert("Invalid Phone", "Enter a valid 10 to 15 digit customer phone number.");
+      return;
+    }
+    const defaultQty = parseIntInRange(cQty, 1, 20);
+    if (defaultQty === null) {
+      Alert.alert("Invalid Quantity", "Default gallons must be a whole number from 1 to 20.");
       return;
     }
     setSavingCustomer(true);
     try {
       await api.createCustomer(token, {
-        name: cName.trim(),
-        phone: cPhone.trim() || "9820000000",
-        address: cAddress.trim(),
-        landmark: cLandmark.trim() || "Main Entrance",
+        name,
+        phone: normalizePhone(rawPhone),
+        address,
+        landmark: cLandmark.trim(),
         photoUrl: cPhoto,
         billingType: cBilling,
-        defaultQty: Math.max(1, parseInt(cQty || "1", 10)),
+        defaultQty,
         assignedDriverId: cDriverId,
       });
       setCName("");
@@ -310,6 +405,10 @@ export function OwnerDashboardScreen({ token }: Props) {
 
   async function handleShareCsv() {
     if (!report) return;
+    const [{ File, Paths }, Sharing] = await Promise.all([
+      import("expo-file-system"),
+      import("expo-sharing"),
+    ]);
     const lines = [
       "Period,StartDate,EndDate,RouteGallons,WalkInGallons,TotalCollected,QRCollected,EmptyReturned",
       `${report.period},${report.startDate},${report.endDate},${report.summary.routeGallons},${report.summary.walkInGallons},${report.summary.totalCollected},${report.summary.qrCollected},${report.summary.emptyReturned}`,
@@ -545,7 +644,7 @@ export function OwnerDashboardScreen({ token }: Props) {
                     <TextInput
                       value={dPin}
                       onChangeText={setDPin}
-                      placeholder="2222"
+                      placeholder="4-8 digit PIN"
                       keyboardType="number-pad"
                       maxLength={8}
                       style={[styles.input, { textAlign: "center" }]}
@@ -1263,15 +1362,19 @@ export function OwnerDashboardScreen({ token }: Props) {
         )}
       </ScrollView>
 
-      <PaymentQrModal
-        visible={Boolean(qrCard)}
-        tenant={dash.tenant}
-        customer={qrCard?.customer ?? null}
-        delivery={qrCard?.delivery ?? null}
-        paidToday={Boolean(qrCard?.paidToday)}
-        onClose={() => setQrCard(null)}
-        onConfirmPaid={handleConfirmPayment}
-      />
+      {Boolean(qrCard) && (
+        <Suspense fallback={null}>
+          <PaymentQrModal
+            visible={Boolean(qrCard)}
+            tenant={dash.tenant}
+            customer={qrCard?.customer ?? null}
+            delivery={qrCard?.delivery ?? null}
+            paidToday={Boolean(qrCard?.paidToday)}
+            onClose={() => setQrCard(null)}
+            onConfirmPaid={handleConfirmPayment}
+          />
+        </Suspense>
+      )}
     </View>
   );
 }

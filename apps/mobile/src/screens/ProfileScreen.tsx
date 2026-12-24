@@ -14,6 +14,7 @@ import { Pressable } from "../components/SoftPressable";
 import { api, flushOfflineQueue, getOfflineQueueCount } from "../services/api";
 import { COLORS } from "../theme/colors";
 import type { AuthUser, Tenant } from "../types/app";
+import { isValidPin, isValidPhone, normalizePhone } from "../utils/validation";
 
 interface Props {
   token: string;
@@ -90,18 +91,18 @@ export function ProfileScreen({
 
   async function handleSaveProfile() {
     const nextName = nameInput.trim();
-    const nextPhone = phoneInput.trim();
+    const nextPhone = normalizePhone(phoneInput);
     const nextPin = pinInput.trim();
     if (!nextName) {
       Alert.alert("Invalid Name", "Please enter your full name.");
       return;
     }
-    if (nextPhone.length < 6) {
-      Alert.alert("Invalid Phone", "Please enter a valid phone number (at least 6 digits).");
+    if (!isValidPhone(nextPhone)) {
+      Alert.alert("Invalid Phone", "Please enter a valid 10 to 15 digit phone number.");
       return;
     }
-    if (nextPin && (nextPin.length < 4 || nextPin.length > 8)) {
-      Alert.alert("Invalid PIN", "New PIN must be 4 to 8 characters.");
+    if (nextPin && !isValidPin(nextPin)) {
+      Alert.alert("Invalid PIN", "New PIN must be 4 to 8 numeric digits.");
       return;
     }
 

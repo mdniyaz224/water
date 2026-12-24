@@ -7,8 +7,9 @@
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
     "seed:dealers": "tsx src/db/seed-five-dealers.ts",
+    "clean:db": "tsx src/db/clean-db.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test tests/api.test.ts"
+    "test": "tsx --test tests/login.test.ts tests/rate-limit.test.ts tests/api.test.ts"
   },
   "dependencies": {
     "@hono/node-server": "^1.13.7",

@@ -19,6 +19,23 @@ export const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL || DEFAULT_HOST;
 
 const OFFLINE_QUEUE_KEY = "aquaflow_offline_queue_v1";
 
+export async function readScreenCache<T>(key: string): Promise<T | null> {
+  try {
+    const raw = await AsyncStorage.getItem(`aquaflow_cache_${key}`);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function writeScreenCache(key: string, value: unknown): Promise<void> {
+  try {
+    await AsyncStorage.setItem(`aquaflow_cache_${key}`, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota / cache errors
+  }
+}
+
 interface QueuedMutation {
   path: string;
   method: "POST" | "PATCH";
@@ -96,7 +113,8 @@ export async function enqueueOfflineMutation(item: QueuedMutation): Promise<void
 
 export async function flushOfflineQueue(token: string): Promise<number> {
   const raw = await AsyncStorage.getItem(OFFLINE_QUEUE_KEY);
-  const queue: QueuedMutation[] = raw ? JSON.parse(raw) : [];
+  if (!raw || raw === "[]") return 0;
+  const queue: QueuedMutation[] = JSON.parse(raw);
   if (!queue.length) return 0;
 
   const remaining: QueuedMutation[] = [];
@@ -353,6 +371,7 @@ export const api = {
       name: string;
       city: string;
       upiId: string;
+      qrImageUrl?: string | null;
       pricePerGallon: number;
       plan: PlanTier;
       ownerName: string;
@@ -384,6 +403,20 @@ export const api = {
       method: "POST",
       token,
       body,
+    });
+  },
+
+  deleteSaasTenant(token: string, tenantId: string) {
+    return request<{ ok: boolean; deletedTenantId: string }>(`/api/v1/saas/tenants/${tenantId}`, {
+      method: "DELETE",
+      token,
+    });
+  },
+
+  deleteSaasUser(token: string, userId: string) {
+    return request<{ ok: boolean; deletedUserId: string }>(`/api/v1/saas/users/${userId}`, {
+      method: "DELETE",
+      token,
     });
   },
 };
